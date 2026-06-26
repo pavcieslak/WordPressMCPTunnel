@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json.schemastore.org/mcp.json",
+  "mcpServers": {
+    "lucwp": {
+      "type": "http",
+      "url": "https://YOUR-SITE.com/wp-json/lucmcp/v1",
+      "headers": {
+        "X-LucMCP-Token": "${LUCMCP_TOKEN}"
+      }
+    },
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GITHUB_PAT}"
+      }
+    }
+  }
+}
