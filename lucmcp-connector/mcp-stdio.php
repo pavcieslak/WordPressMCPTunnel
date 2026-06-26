@@ -21,7 +21,8 @@ ob_start();
 // ── Bootstrap WordPress ───────────────────────────────────────────────────────
 
 // This file is at: ABSPATH/wp-content/plugins/lucmcp-connector/mcp-stdio.php
-$wp_root = dirname( dirname( dirname( __FILE__ ) ) );
+// So ABSPATH is 4 levels up: mcp-stdio.php → lucmcp-connector → plugins → wp-content → ABSPATH
+$wp_root = dirname( dirname( dirname( dirname( __FILE__ ) ) ) );
 
 if ( ! file_exists( $wp_root . '/wp-load.php' ) ) {
     ob_end_clean();
