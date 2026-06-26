@@ -55,7 +55,7 @@ class LucMCP_CSS {
 
         if ( ! $results ) return "No CSS matches for: $query";
 
-        usort( $results, fn( $a, $b ) => substr_count( $a['file'], '/' ) <=> substr_count( $b['file'], '/' ) );
+        usort( $results, function( $a, $b ) { return substr_count( $a['file'], '/' ) - substr_count( $b['file'], '/' ); } );
 
         $out = [ count( $results ) . ' file(s) matched "' . $query . '"' ];
         foreach ( $results as $r ) {

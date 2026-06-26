@@ -33,7 +33,7 @@ class LucMCP_Tools {
 
     // ── Protected paths — never writable ─────────────────────────────────────
 
-    private static array $protected = [
+    private static $protected = [
         'wp-config.php',
         'wp-config-sample.php',
         '.htaccess',
@@ -261,27 +261,27 @@ class LucMCP_Tools {
 
     // ── Dispatcher ────────────────────────────────────────────────────────────
 
-    public static function dispatch( string $name, array $args ): mixed {
-        return match ( $name ) {
-            'lucwp_read_file'        => self::read_file( $args ),
-            'lucwp_patch_file'       => self::patch_file( $args ),
-            'lucwp_write_file'       => self::write_file( $args ),
-            'lucwp_list_dir'         => self::list_dir( $args ),
-            'lucwp_search_files'     => self::search_files( $args ),
-            'lucwp_css_search'       => LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' ),
-            'lucwp_git_status'       => LucMCP_Git::status( $args ),
-            'lucwp_git_diff'         => LucMCP_Git::diff( $args ),
-            'lucwp_git_pull'         => LucMCP_Git::pull( $args ),
-            'lucwp_git_commit'       => LucMCP_Git::commit( $args ),
-            'lucwp_git_push'         => LucMCP_Git::push( $args ),
-            'lucwp_git_log'          => LucMCP_Git::log( $args ),
-            'lucwp_git_branch'       => LucMCP_Git::branch( $args ),
-            'lucwp_git_init'         => LucMCP_Git::init( $args ),
-            'lucwp_git_remote_setup' => LucMCP_Git::remote_setup( $args ),
-            'lucwp_wp_info'          => self::wp_info(),
-            'lucwp_active_theme'     => self::active_theme(),
-            default                  => throw new \Exception( "Unknown tool: $name" ),
-        };
+    public static function dispatch( string $name, array $args ) {
+        switch ( $name ) {
+            case 'lucwp_read_file':        return self::read_file( $args );
+            case 'lucwp_patch_file':       return self::patch_file( $args );
+            case 'lucwp_write_file':       return self::write_file( $args );
+            case 'lucwp_list_dir':         return self::list_dir( $args );
+            case 'lucwp_search_files':     return self::search_files( $args );
+            case 'lucwp_css_search':       return LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' );
+            case 'lucwp_git_status':       return LucMCP_Git::status( $args );
+            case 'lucwp_git_diff':         return LucMCP_Git::diff( $args );
+            case 'lucwp_git_pull':         return LucMCP_Git::pull( $args );
+            case 'lucwp_git_commit':       return LucMCP_Git::commit( $args );
+            case 'lucwp_git_push':         return LucMCP_Git::push( $args );
+            case 'lucwp_git_log':          return LucMCP_Git::log( $args );
+            case 'lucwp_git_branch':       return LucMCP_Git::branch( $args );
+            case 'lucwp_git_init':         return LucMCP_Git::init( $args );
+            case 'lucwp_git_remote_setup': return LucMCP_Git::remote_setup( $args );
+            case 'lucwp_wp_info':          return self::wp_info();
+            case 'lucwp_active_theme':     return self::active_theme();
+            default:                       throw new \Exception( "Unknown tool: $name" );
+        }
     }
 
     // ── Path resolution + protection ─────────────────────────────────────────
@@ -311,8 +311,8 @@ class LucMCP_Tools {
     private static function check_protected( string $rel ): void {
         $rel = ltrim( str_replace( '\\', '/', $rel ), '/' );
         foreach ( self::$protected as $guard ) {
-            if ( str_ends_with( $guard, '/' ) ) {
-                if ( str_starts_with( $rel, $guard ) ) {
+            if ( substr( $guard, -1 ) === '/' ) {
+                if ( strpos( $rel, $guard ) === 0 ) {
                     throw new \Exception( "Write blocked: '$rel' is inside a protected path ($guard)." );
                 }
             } else {
@@ -404,7 +404,7 @@ class LucMCP_Tools {
 
         // Ensure replacement ends with newline
         $replacement = $content;
-        if ( $replacement !== '' && ! str_ends_with( $replacement, "\n" ) ) {
+        if ( $replacement !== '' && substr( $replacement, -1 ) !== "\n" ) {
             $replacement .= "\n";
         }
 
