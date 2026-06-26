@@ -13,8 +13,7 @@ class LucMCP_REST {
 
     public static function register_routes(): void {
 
-        // Single route, both GET and POST combined — WordPress requires this
-        // when registering multiple methods on the same path.
+        // Main MCP endpoint (GET + POST)
         register_rest_route( self::NS, '/', [
             [
                 'methods'             => WP_REST_Server::READABLE,
@@ -27,16 +26,24 @@ class LucMCP_REST {
                 'permission_callback' => [ __CLASS__, 'check_auth' ],
             ],
         ] );
+
+        // Status endpoint — for the admin bar live indicator (WP nonce auth, logged-in only)
+        register_rest_route( self::NS, '/status', [
+            'methods'             => WP_REST_Server::READABLE,
+            'callback'            => [ __CLASS__, 'handle_status' ],
+            'permission_callback' => function() {
+                return current_user_can( 'manage_options' );
+            },
+        ] );
     }
 
     // ── Auth ──────────────────────────────────────────────────────────────────
 
     public static function check_auth( WP_REST_Request $request ) {
-        // Allow initialize handshake through without token so Claude Code
-        // can discover the server — token is still checked for all tool calls.
         $body   = $request->get_json_params() ?? [];
         $method = $body['method'] ?? '';
 
+        // Allow initialize handshake without token
         if ( $method === 'initialize' ) {
             return true;
         }
@@ -44,7 +51,7 @@ class LucMCP_REST {
         return LucMCP_Auth::validate( $request );
     }
 
-    // ── GET handler — tool list / initialize ──────────────────────────────────
+    // ── GET handler ───────────────────────────────────────────────────────────
 
     public static function handle_get( WP_REST_Request $req ): WP_REST_Response {
         return self::ok( [
@@ -54,7 +61,7 @@ class LucMCP_REST {
         ] );
     }
 
-    // ── POST handler — initialize + tool calls ────────────────────────────────
+    // ── POST handler ──────────────────────────────────────────────────────────
 
     public static function handle_post( WP_REST_Request $req ): WP_REST_Response {
         $body   = $req->get_json_params() ?? [];
@@ -63,6 +70,8 @@ class LucMCP_REST {
 
         // MCP initialize handshake
         if ( $method === 'initialize' ) {
+            // Record that a client connected
+            self::touch_last_seen();
             return self::ok( [
                 'protocolVersion' => '2024-11-05',
                 'capabilities'    => [ 'tools' => new stdClass() ],
@@ -72,6 +81,7 @@ class LucMCP_REST {
 
         // Tool list
         if ( $method === 'tools/list' ) {
+            self::touch_last_seen();
             return self::ok( [ 'tools' => LucMCP_Tools::definitions() ], $id );
         }
 
@@ -80,6 +90,7 @@ class LucMCP_REST {
             $name = $body['params']['name']      ?? '';
             $args = $body['params']['arguments'] ?? [];
 
+            self::touch_last_seen();
             LucMCP_Auth::log( 'TOOL_CALL', [ 'tool' => $name ] );
 
             try {
@@ -102,15 +113,37 @@ class LucMCP_REST {
             }
         }
 
-        // notifications/initialized — Claude Code sends this after handshake, just acknowledge
+        // notifications/initialized — Claude Code sends this after handshake
         if ( $method === 'notifications/initialized' ) {
+            self::touch_last_seen();
             return new WP_REST_Response( null, 204 );
         }
 
         return self::err( "Unknown method: $method", $id );
     }
 
+    // ── Status endpoint ───────────────────────────────────────────────────────
+
+    public static function handle_status( WP_REST_Request $req ): WP_REST_Response {
+        $last_seen   = (int) get_option( 'lucmcp_last_seen', 0 );
+        $now         = time();
+        $seconds_ago = $last_seen ? ( $now - $last_seen ) : null;
+
+        // "connected" = last activity within 30 seconds
+        $connected = $last_seen && $seconds_ago <= 30;
+
+        return new WP_REST_Response( [
+            'connected'   => $connected,
+            'last_seen'   => $last_seen,
+            'seconds_ago' => $seconds_ago,
+        ], 200 );
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static function touch_last_seen(): void {
+        update_option( 'lucmcp_last_seen', time(), false );
+    }
 
     private static function ok( array $data, $id = 1 ): WP_REST_Response {
         return new WP_REST_Response( [

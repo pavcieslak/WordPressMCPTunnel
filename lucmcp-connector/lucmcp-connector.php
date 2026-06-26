@@ -25,6 +25,11 @@ add_action( 'rest_api_init',  [ 'LucMCP_REST', 'register_routes' ] );
 add_action( 'admin_menu',     [ 'LucMCP_Admin', 'register' ] );
 add_action( 'admin_init',     [ 'LucMCP_Admin', 'settings' ] );
 
+// Admin bar + status assets fire on both admin and front-end (when bar is visible)
+add_action( 'admin_bar_menu',       [ 'LucMCP_Admin', 'admin_bar_node' ], 999 );
+add_action( 'admin_enqueue_scripts', [ 'LucMCP_Admin', 'enqueue_status_assets' ] );
+add_action( 'wp_enqueue_scripts',    [ 'LucMCP_Admin', 'enqueue_status_assets' ] );
+
 register_activation_hook( __FILE__, function () {
     if ( ! get_option( 'lucmcp_token' ) ) {
         update_option( 'lucmcp_token', wp_generate_password( 48, false ) );

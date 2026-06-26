@@ -233,6 +233,130 @@ class LucMCP_Admin {
         <?php
     }
 
+    // ── Admin bar connection indicator ────────────────────────────────────────
+
+    public static function admin_bar_node( $wp_admin_bar ): void {
+        if ( ! current_user_can( 'manage_options' ) ) return;
+
+        $last_seen   = (int) get_option( 'lucmcp_last_seen', 0 );
+        $seconds_ago = $last_seen ? ( time() - $last_seen ) : null;
+
+        if ( $last_seen && $seconds_ago <= 30 ) {
+            $state = 'connected';
+            $label = 'MCP · Live';
+            $title = 'Claude is connected right now';
+        } elseif ( $last_seen && $seconds_ago <= 120 ) {
+            $state = 'recent';
+            $label = 'MCP · Recent';
+            $title = 'Claude last seen ' . $seconds_ago . 's ago';
+        } else {
+            $state = 'idle';
+            $label = 'MCP';
+            $title = $last_seen ? 'Claude last seen ' . human_time_diff( $last_seen ) . ' ago' : 'Claude not connected';
+        }
+
+        $wp_admin_bar->add_node( [
+            'id'    => 'lucmcp-status',
+            'title' => '<span class="lucmcp-ab-dot lucmcp-ab-dot--' . esc_attr( $state ) . '" aria-hidden="true"></span>'
+                     . '<span class="lucmcp-ab-label">' . esc_html( $label ) . '</span>',
+            'href'  => admin_url( 'tools.php?page=lucmcp' ),
+            'meta'  => [
+                'title' => $title,
+                'class' => 'lucmcp-ab-node',
+            ],
+        ] );
+    }
+
+    public static function enqueue_status_assets(): void {
+        if ( ! is_admin_bar_showing() || ! current_user_can( 'manage_options' ) ) return;
+
+        $status_url = rest_url( 'lucmcp/v1/status' );
+        $nonce      = wp_create_nonce( 'wp_rest' );
+        ?>
+        <style id="lucmcp-ab-css">
+        #wpadminbar #wp-admin-bar-lucmcp-status > .ab-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 0 10px;
+        }
+        .lucmcp-ab-dot {
+            display: inline-block;
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            flex-shrink: 0;
+            transition: background 0.4s;
+        }
+        .lucmcp-ab-dot--connected {
+            background: #22c55e;
+            box-shadow: 0 0 0 0 rgba(34,197,94,0.7);
+            animation: lucmcp-pulse 1.8s ease-in-out infinite;
+        }
+        .lucmcp-ab-dot--recent {
+            background: #f59e0b;
+        }
+        .lucmcp-ab-dot--idle {
+            background: #6b7280;
+        }
+        @keyframes lucmcp-pulse {
+            0%   { box-shadow: 0 0 0 0   rgba(34,197,94,0.7); }
+            60%  { box-shadow: 0 0 0 7px rgba(34,197,94,0);   }
+            100% { box-shadow: 0 0 0 0   rgba(34,197,94,0);   }
+        }
+        .lucmcp-ab-label {
+            font-size: 12px;
+            font-weight: 500;
+            letter-spacing: 0.02em;
+        }
+        </style>
+        <script id="lucmcp-ab-js">
+        (function() {
+            var statusUrl = <?php echo wp_json_encode( $status_url ); ?>;
+            var nonce     = <?php echo wp_json_encode( $nonce ); ?>;
+
+            function setState(state, label, title) {
+                var node = document.getElementById('wp-admin-bar-lucmcp-status');
+                if (!node) return;
+                var dot = node.querySelector('.lucmcp-ab-dot');
+                var lbl = node.querySelector('.lucmcp-ab-label');
+                var link = node.querySelector('.ab-item');
+                if (dot) {
+                    dot.className = 'lucmcp-ab-dot lucmcp-ab-dot--' + state;
+                }
+                if (lbl) lbl.textContent = label;
+                if (link) link.title = title;
+            }
+
+            function poll() {
+                fetch(statusUrl, {
+                    headers: { 'X-WP-Nonce': nonce }
+                })
+                .then(function(r) { return r.ok ? r.json() : null; })
+                .then(function(data) {
+                    if (!data) return;
+                    if (data.connected) {
+                        setState('connected', 'MCP · Live', 'Claude is connected right now');
+                    } else if (data.seconds_ago !== null && data.seconds_ago <= 120) {
+                        setState('recent', 'MCP · Recent', 'Claude last seen ' + data.seconds_ago + 's ago');
+                    } else {
+                        var when = data.last_seen ? 'last seen a while ago' : 'not connected';
+                        setState('idle', 'MCP', 'Claude ' + when);
+                    }
+                })
+                .catch(function() {
+                    setState('idle', 'MCP', 'Status unavailable');
+                });
+            }
+
+            // Initial poll after a short delay, then every 5 seconds
+            setTimeout(poll, 1000);
+            setInterval(poll, 5000);
+        })();
+        </script>
+        <?php
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private static function code_block( string $text ): void {
