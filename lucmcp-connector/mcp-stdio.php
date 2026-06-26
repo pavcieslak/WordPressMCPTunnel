@@ -9,53 +9,49 @@
  * No HTTP, no token required — SSH key is the authentication.
  */
 
+// ── Silence everything that could corrupt the JSON-RPC stream ─────────────────
+
+ini_set( 'display_errors', '0' );
+ini_set( 'log_errors', '1' );
+error_reporting( E_ALL );
+
+// Buffer ALL output from WP boot so nothing leaks to stdout
+ob_start();
+
 // ── Bootstrap WordPress ───────────────────────────────────────────────────────
 
-// Suppress any output that might corrupt the JSON-RPC stream
-ini_set( 'display_errors', '0' );
-error_reporting( 0 );
-
-// Determine ABSPATH: this file lives in wp-content/plugins/lucmcp-connector/
+// This file is at: ABSPATH/wp-content/plugins/lucmcp-connector/mcp-stdio.php
 $wp_root = dirname( dirname( dirname( __FILE__ ) ) );
+
 if ( ! file_exists( $wp_root . '/wp-load.php' ) ) {
-    // Try one level up (in case plugin is in a subdirectory)
-    $wp_root = dirname( $wp_root );
-}
-if ( ! file_exists( $wp_root . '/wp-load.php' ) ) {
-    fwrite( STDERR, "Cannot locate wp-load.php\n" );
+    ob_end_clean();
+    fwrite( STDERR, json_encode( [ 'error' => 'Cannot locate wp-load.php at: ' . $wp_root ] ) . "\n" );
     exit( 1 );
 }
 
-// Minimal $_SERVER vars WordPress needs to boot without an HTTP request
-$_SERVER['HTTP_HOST']   = parse_url( file_get_contents( $wp_root . '/wp-config.php' ) && preg_match( "/table_prefix\s*=\s*'([^']+)'/", file_get_contents( $wp_root . '/wp-config.php' ) ) ? '' : '', PHP_URL_HOST ) ?: 'localhost';
-$_SERVER['REQUEST_URI'] = '/';
+$_SERVER['HTTP_HOST']      = 'localhost';
+$_SERVER['REQUEST_URI']    = '/';
 $_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['SERVER_NAME']    = 'localhost';
 
-// Prevent WordPress from doing redirects or loading unnecessary things
-define( 'DOING_CRON', true );
-define( 'WP_USE_THEMES', false );
+if ( ! defined( 'DOING_CRON' ) )    define( 'DOING_CRON', true );
+if ( ! defined( 'WP_USE_THEMES' ) ) define( 'WP_USE_THEMES', false );
 
-// Capture and discard any output WP might produce during boot
-ob_start();
 require_once $wp_root . '/wp-load.php';
+
+// WordPress has now loaded all active plugins (including lucmcp-connector.php),
+// so LUCMCP_VERSION, LUCMCP_DIR, and all our classes are already defined.
+// Discard anything WP printed during boot.
 ob_end_clean();
 
-// Fix HTTP_HOST from actual WP option if needed
-if ( empty( $_SERVER['HTTP_HOST'] ) || $_SERVER['HTTP_HOST'] === 'localhost' ) {
-    $_SERVER['HTTP_HOST'] = parse_url( get_option( 'siteurl', '' ), PHP_URL_HOST ) ?: 'localhost';
+// Fix HTTP_HOST from actual site URL now that WP is loaded
+$_SERVER['HTTP_HOST'] = parse_url( get_option( 'siteurl', 'http://localhost' ), PHP_URL_HOST ) ?: 'localhost';
+
+// Verify our classes are available
+if ( ! class_exists( 'LucMCP_Tools' ) ) {
+    send_response( null, [ 'code' => -32603, 'message' => 'LucMCP_Tools class not found — is the plugin active?' ] );
+    exit( 1 );
 }
-
-// ── Load plugin classes ───────────────────────────────────────────────────────
-
-$plugin_dir = __DIR__;
-define( 'LUCMCP_VERSION', '1.0.0' );
-define( 'LUCMCP_DIR', $plugin_dir . '/' );
-
-require_once $plugin_dir . '/includes/class-lucmcp-auth.php';
-require_once $plugin_dir . '/includes/class-lucmcp-admin.php';
-require_once $plugin_dir . '/includes/class-lucmcp-css.php';
-require_once $plugin_dir . '/includes/class-lucmcp-git.php';
-require_once $plugin_dir . '/includes/class-lucmcp-tools.php';
 
 // ── MCP stdio loop ────────────────────────────────────────────────────────────
 
@@ -69,12 +65,11 @@ while ( ! feof( STDIN ) ) {
     if ( ! is_array( $msg ) ) continue;
 
     $method = $msg['method'] ?? '';
-    $id     = $msg['id']     ?? null;
+    $id     = array_key_exists( 'id', $msg ) ? $msg['id'] : null;
 
-    $response = dispatch( $method, $msg, $id );
+    $response = mcp_dispatch( $method, $msg, $id );
 
-    // Notifications have no id and expect no response
-    if ( $response === null ) continue;
+    if ( $response === null ) continue; // notifications get no response
 
     echo json_encode( $response, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
     flush();
@@ -82,19 +77,20 @@ while ( ! feof( STDIN ) ) {
 
 // ── Dispatcher ────────────────────────────────────────────────────────────────
 
-function dispatch( string $method, array $msg, $id ): ?array {
-    touch_seen();
+function mcp_dispatch( string $method, array $msg, $id ): ?array {
+    mcp_touch_seen();
 
     switch ( $method ) {
+
         case 'initialize':
             return mcp_ok( [
                 'protocolVersion' => '2024-11-05',
                 'capabilities'    => [ 'tools' => new stdClass() ],
-                'serverInfo'      => [ 'name' => 'lucwp', 'version' => LUCMCP_VERSION ],
+                'serverInfo'      => [ 'name' => 'lucwp-ssh', 'version' => defined( 'LUCMCP_VERSION' ) ? LUCMCP_VERSION : '1.0.0' ],
             ], $id );
 
         case 'notifications/initialized':
-            return null; // notification — no response
+            return null;
 
         case 'tools/list':
             return mcp_ok( [ 'tools' => LucMCP_Tools::definitions() ], $id );
@@ -117,7 +113,7 @@ function dispatch( string $method, array $msg, $id ): ?array {
                     'isError' => false,
                 ], $id );
             } catch ( \Exception $e ) {
-                LucMCP_Auth::log( 'TOOL_ERROR', [ 'tool' => $name, 'msg' => $e->getMessage() ] );
+                LucMCP_Auth::log( 'TOOL_ERROR', [ 'tool' => $name, 'msg' => $e->getMessage(), 'via' => 'ssh' ] );
                 return mcp_ok( [
                     'content' => [ [ 'type' => 'text', 'text' => 'Error: ' . $e->getMessage() ] ],
                     'isError' => true,
@@ -125,12 +121,8 @@ function dispatch( string $method, array $msg, $id ): ?array {
             }
 
         default:
-            if ( $id === null ) return null; // unknown notification
-            return [
-                'jsonrpc' => '2.0',
-                'id'      => $id,
-                'error'   => [ 'code' => -32601, 'message' => "Unknown method: $method" ],
-            ];
+            if ( $id === null ) return null; // unknown notification, no response
+            return send_response( $id, [ 'code' => -32601, 'message' => "Unknown method: $method" ] );
     }
 }
 
@@ -138,6 +130,12 @@ function mcp_ok( array $result, $id ): array {
     return [ 'jsonrpc' => '2.0', 'id' => $id, 'result' => $result ];
 }
 
-function touch_seen(): void {
-    update_option( 'lucmcp_last_seen', time(), false );
+function send_response( $id, array $error ): array {
+    return [ 'jsonrpc' => '2.0', 'id' => $id, 'error' => $error ];
+}
+
+function mcp_touch_seen(): void {
+    if ( function_exists( 'update_option' ) ) {
+        update_option( 'lucmcp_last_seen', time(), false );
+    }
 }
