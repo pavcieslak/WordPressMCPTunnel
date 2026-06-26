@@ -8,6 +8,10 @@ class LucMCP_Git {
             throw new \Exception( 'Git operations are disabled. Enable them in Tools → LucMCP → Settings.' );
         }
 
+        if ( ! LucMCP_Admin::exec_available() ) {
+            throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider. File read/write tools still work normally.' );
+        }
+
         $cwd      = $cwd ?: realpath( ABSPATH );
         $git      = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
         $output   = [];
@@ -104,6 +108,13 @@ class LucMCP_Git {
     // ── Init ─────────────────────────────────────────────────────────────────
 
     public static function init( array $args ): string {
+        if ( ! get_option( 'lucmcp_allow_git', false ) ) {
+            throw new \Exception( 'Git operations are disabled. Enable them in Tools → LucMCP → Settings.' );
+        }
+        if ( ! LucMCP_Admin::exec_available() ) {
+            throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider.' );
+        }
+
         $rel    = $args['path'] ?? '';
         $cwd    = $rel ? LucMCP_Tools::resolve( $rel ) : realpath( ABSPATH );
         $branch = escapeshellarg( $args['branch'] ?? 'main' );
@@ -149,6 +160,13 @@ class LucMCP_Git {
     // ── Remote setup with PAT ─────────────────────────────────────────────────
 
     public static function remote_setup( array $args ): string {
+        if ( ! get_option( 'lucmcp_allow_git', false ) ) {
+            throw new \Exception( 'Git operations are disabled. Enable them in Tools → LucMCP → Settings.' );
+        }
+        if ( ! LucMCP_Admin::exec_available() ) {
+            throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider.' );
+        }
+
         $repo_url = $args['repo_url'] ?? '';
         $pat      = $args['pat']      ?? '';
         $username = $args['username'] ?? '';

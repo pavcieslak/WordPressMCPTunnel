@@ -84,6 +84,16 @@ class LucMCP_Admin {
         <?php /* ── Git / GitHub status ── */ ?>
         <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
             <h2 style="margin-top:0">Version Control Status</h2>
+            <?php if ( ! empty( $git_status['exec_disabled'] ) ): ?>
+            <div style="background:#fff8e1;border-left:4px solid #f0a500;padding:12px 16px;border-radius:4px;margin-bottom:12px">
+                <strong>⚠️ Shell execution is disabled on this server.</strong><br>
+                <span style="font-size:13px;color:#555">
+                    Git tools (<code>lucwp_git_*</code>) require the PHP <code>exec()</code> function, which your hosting provider has disabled.
+                    File read/write and CSS search tools work normally.<br><br>
+                    To enable Git support, ask your host to allow <code>exec()</code> for your account, or switch to a VPS/dedicated server.
+                </span>
+            </div>
+            <?php else: ?>
             <table class="form-table" style="max-width:none">
                 <tr>
                     <th>Git repo</th>
@@ -127,6 +137,7 @@ class LucMCP_Admin {
                 </tr>
                 <?php endif; ?>
             </table>
+            <?php endif; ?>
         </div>
 
         <?php /* ── Settings ── */ ?>
@@ -235,17 +246,28 @@ class LucMCP_Admin {
         <?php
     }
 
+    public static function exec_available(): bool {
+        if ( ! function_exists( 'exec' ) ) return false;
+        $disabled = array_map( 'trim', explode( ',', ini_get( 'disable_functions' ) ) );
+        return ! in_array( 'exec', $disabled, true );
+    }
+
     private static function git_repo_status(): array {
+        $is_repo        = false;
+        $branch         = '';
+        $remote         = '';
+        $remote_display = '';
+        $status         = '';
+        $exec_disabled  = ! self::exec_available();
+
+        if ( $exec_disabled ) {
+            return compact( 'is_repo', 'branch', 'remote', 'remote_display', 'status', 'exec_disabled' );
+        }
+
         $git  = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
         $cwd  = realpath( ABSPATH );
         $prev = getcwd();
         chdir( $cwd );
-
-        $is_repo = false;
-        $branch  = '';
-        $remote  = '';
-        $remote_display = '';
-        $status  = '';
 
         $check = [];
         exec( "$git rev-parse --is-inside-work-tree 2>&1", $check, $code );
@@ -254,13 +276,12 @@ class LucMCP_Admin {
 
             $b = [];
             exec( "$git rev-parse --abbrev-ref HEAD 2>&1", $b );
-            $branch = $b[0] ?? '';
+            $branch = isset( $b[0] ) ? $b[0] : '';
 
-            $r = [];
+            $r  = [];
             exec( "$git remote get-url origin 2>&1", $r, $rc );
             if ( $rc === 0 && ! empty( $r[0] ) ) {
-                $remote = $r[0];
-                // Strip embedded PAT from display URL
+                $remote         = $r[0];
                 $remote_display = preg_replace( '#https?://[^@]+@#', 'https://', $remote );
             }
 
@@ -271,10 +292,12 @@ class LucMCP_Admin {
 
         chdir( $prev );
 
-        return compact( 'is_repo', 'branch', 'remote', 'remote_display', 'status' );
+        return compact( 'is_repo', 'branch', 'remote', 'remote_display', 'status', 'exec_disabled' );
     }
 
     private static function apply_git_identity(): void {
+        if ( ! self::exec_available() ) return;
+
         $user  = get_option( 'lucmcp_git_user', '' );
         $email = get_option( 'lucmcp_git_email', '' );
         if ( ! $user && ! $email ) return;
