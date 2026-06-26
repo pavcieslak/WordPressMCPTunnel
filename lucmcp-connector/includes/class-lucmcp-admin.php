@@ -14,6 +14,10 @@ class LucMCP_Admin {
         register_setting( 'lucmcp', 'lucmcp_git_path',     [ 'type' => 'string',  'default' => 'git' ] );
         register_setting( 'lucmcp', 'lucmcp_git_user',     [ 'type' => 'string',  'default' => '' ] );
         register_setting( 'lucmcp', 'lucmcp_git_email',    [ 'type' => 'string',  'default' => '' ] );
+        register_setting( 'lucmcp', 'lucmcp_ssh_host',     [ 'type' => 'string',  'default' => '' ] );
+        register_setting( 'lucmcp', 'lucmcp_ssh_port',     [ 'type' => 'string',  'default' => '22' ] );
+        register_setting( 'lucmcp', 'lucmcp_ssh_user',     [ 'type' => 'string',  'default' => '' ] );
+        register_setting( 'lucmcp', 'lucmcp_ssh_key',      [ 'type' => 'string',  'default' => '' ] );
     }
 
     public static function page(): void {
@@ -38,11 +42,33 @@ class LucMCP_Admin {
         $git_path    = get_option( 'lucmcp_git_path', 'git' );
         $git_user    = get_option( 'lucmcp_git_user', '' );
         $git_email   = get_option( 'lucmcp_git_email', '' );
+        $ssh_host    = get_option( 'lucmcp_ssh_host', '' );
+        $ssh_port    = get_option( 'lucmcp_ssh_port', '22' );
+        $ssh_user    = get_option( 'lucmcp_ssh_user', '' );
+        $ssh_key     = get_option( 'lucmcp_ssh_key', '' );
         $github_repo = get_option( 'lucmcp_github_repo', '' );
         $github_user = get_option( 'lucmcp_github_user', '' );
         $log         = array_reverse( get_option( 'lucmcp_log', [] ) );
 
         $cmd = 'claude mcp add-json lucwp \'{"type":"http","url":"' . esc_url( $endpoint ) . '","headers":{"X-LucMCP-Token":"' . esc_attr( $token ) . '"}}\'';
+
+        // Build SSH stdio command
+        $stdio_php   = WP_PLUGIN_DIR . '/lucmcp-connector/mcp-stdio.php';
+        $ssh_cmd     = '';
+        $ssh_ready   = $ssh_host && $ssh_user;
+        if ( $ssh_ready ) {
+            $ssh_args = [ '-o', 'StrictHostKeyChecking=no' ];
+            if ( $ssh_key )            { $ssh_args[] = '-i'; $ssh_args[] = $ssh_key; }
+            if ( $ssh_port && $ssh_port !== '22' ) { $ssh_args[] = '-p'; $ssh_args[] = $ssh_port; }
+            $ssh_args[] = $ssh_user . '@' . $ssh_host;
+            $ssh_args[] = 'php';
+            $ssh_args[] = $stdio_php;
+            $ssh_cmd = 'claude mcp add-json lucwp-ssh \'' . json_encode( [
+                'type'    => 'stdio',
+                'command' => 'ssh',
+                'args'    => $ssh_args,
+            ], JSON_UNESCAPED_SLASHES ) . '\'';
+        }
 
         $git_status = self::git_repo_status();
         ?>
@@ -64,11 +90,26 @@ class LucMCP_Admin {
                 </td></tr>
             </table>
 
-            <h3>Register with Claude Code</h3>
-            <p>Run this command once in your terminal (on your dev machine, not the server):</p>
+            <h3>Option A — SSH stdio (recommended)</h3>
+            <p style="color:#555;font-size:13px">
+                Runs MCP over SSH — bypasses CDN/WAF restrictions. Fill in the <strong>SSH Connection</strong> settings below, then run this command on your dev machine:
+            </p>
+            <?php if ( $ssh_ready ): ?>
+                <?php self::code_block( $ssh_cmd ); ?>
+                <p style="color:#888;font-size:12px;margin-top:6px">
+                    Verify: <code>claude mcp list</code> — you should see <strong>lucwp-ssh</strong> listed.
+                </p>
+            <?php else: ?>
+                <div style="background:#fff8e1;border-left:4px solid #f0a500;padding:10px 14px;border-radius:4px;font-size:13px">
+                    ⚠️ Fill in <strong>SSH host</strong> and <strong>SSH username</strong> in Settings below, then come back here for the command.
+                </div>
+            <?php endif; ?>
+
+            <h3>Option B — HTTP (fallback)</h3>
+            <p style="color:#555;font-size:13px">Use only if SSH is not available. May be blocked by CDN/WAF on some hosts.</p>
             <?php self::code_block( $cmd ); ?>
             <p style="color:#888;font-size:12px;margin-top:6px">
-                Then verify: <code>claude mcp list</code> — you should see <strong>lucwp</strong> listed.
+                Verify: <code>claude mcp list</code> — you should see <strong>lucwp</strong> listed.
             </p>
 
             <h3>GitHub MCP (optional)</h3>
@@ -185,6 +226,35 @@ class LucMCP_Admin {
                         <td>
                             <textarea name="lucmcp_allowed_ips" rows="4" class="large-text"><?php echo esc_textarea( $allowed_ips ); ?></textarea>
                             <p class="description">One IP per line. Leave empty to allow any IP (token still required). Your current IP: <code><?php echo esc_html( $_SERVER['REMOTE_ADDR'] ?? '' ); ?></code></p>
+                        </td>
+                    </tr>
+                    <tr><td colspan="2"><hr style="margin:8px 0"><strong>SSH Connection (for lucwp-ssh stdio transport)</strong></td></tr>
+                    <tr>
+                        <th>SSH host</th>
+                        <td>
+                            <input type="text" name="lucmcp_ssh_host" value="<?php echo esc_attr( $ssh_host ); ?>" class="regular-text" placeholder="YOUR_SERVER_IP" />
+                            <p class="description">Server IP or hostname used to SSH into this WordPress server.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>SSH port</th>
+                        <td>
+                            <input type="text" name="lucmcp_ssh_port" value="<?php echo esc_attr( $ssh_port ); ?>" class="small-text" placeholder="22" />
+                            <p class="description">Default is 22. Hostinger often uses a custom port (e.g. 65002).</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>SSH username</th>
+                        <td>
+                            <input type="text" name="lucmcp_ssh_user" value="<?php echo esc_attr( $ssh_user ); ?>" class="regular-text" placeholder="YOUR_SSH_USER" />
+                            <p class="description">Hosting account username for SSH login.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>SSH key path <span style="font-weight:normal">(on your dev machine)</span></th>
+                        <td>
+                            <input type="text" name="lucmcp_ssh_key" value="<?php echo esc_attr( $ssh_key ); ?>" class="large-text" placeholder="~/.ssh/YOUR_PRIVATE_KEY" />
+                            <p class="description">Absolute path to your private SSH key on your <strong>local</strong> machine. Leave empty to use the default SSH key.</p>
                         </td>
                     </tr>
                 </table>
