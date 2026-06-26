@@ -8,10 +8,12 @@ class LucMCP_Admin {
     }
 
     public static function settings(): void {
-        register_setting( 'lucmcp', 'lucmcp_allow_write', [ 'type' => 'boolean', 'default' => false ] );
-        register_setting( 'lucmcp', 'lucmcp_allow_git',   [ 'type' => 'boolean', 'default' => false ] );
-        register_setting( 'lucmcp', 'lucmcp_allowed_ips', [ 'type' => 'string',  'default' => '' ] );
-        register_setting( 'lucmcp', 'lucmcp_git_path',    [ 'type' => 'string',  'default' => 'git' ] );
+        register_setting( 'lucmcp', 'lucmcp_allow_write',  [ 'type' => 'boolean', 'default' => false ] );
+        register_setting( 'lucmcp', 'lucmcp_allow_git',    [ 'type' => 'boolean', 'default' => false ] );
+        register_setting( 'lucmcp', 'lucmcp_allowed_ips',  [ 'type' => 'string',  'default' => '' ] );
+        register_setting( 'lucmcp', 'lucmcp_git_path',     [ 'type' => 'string',  'default' => 'git' ] );
+        register_setting( 'lucmcp', 'lucmcp_git_user',     [ 'type' => 'string',  'default' => '' ] );
+        register_setting( 'lucmcp', 'lucmcp_git_email',    [ 'type' => 'string',  'default' => '' ] );
     }
 
     public static function page(): void {
@@ -23,20 +25,32 @@ class LucMCP_Admin {
             echo '<div class="notice notice-success"><p>Token rotated.</p></div>';
         }
 
-        $token      = get_option( 'lucmcp_token', '(not set)' );
-        $endpoint   = get_rest_url( null, 'lucmcp/v1' );
-        $allow_write= get_option( 'lucmcp_allow_write', false );
-        $allow_git  = get_option( 'lucmcp_allow_git', false );
-        $allowed_ips= get_option( 'lucmcp_allowed_ips', '' );
-        $git_path   = get_option( 'lucmcp_git_path', 'git' );
-        $log        = array_reverse( get_option( 'lucmcp_log', [] ) );
+        // Apply git user/email to server git config when settings saved
+        if ( isset( $_POST['option_page'] ) && $_POST['option_page'] === 'lucmcp' ) {
+            self::apply_git_identity();
+        }
+
+        $token       = get_option( 'lucmcp_token', '(not set)' );
+        $endpoint    = get_rest_url( null, 'lucmcp/v1' );
+        $allow_write = get_option( 'lucmcp_allow_write', false );
+        $allow_git   = get_option( 'lucmcp_allow_git', false );
+        $allowed_ips = get_option( 'lucmcp_allowed_ips', '' );
+        $git_path    = get_option( 'lucmcp_git_path', 'git' );
+        $git_user    = get_option( 'lucmcp_git_user', '' );
+        $git_email   = get_option( 'lucmcp_git_email', '' );
+        $github_repo = get_option( 'lucmcp_github_repo', '' );
+        $github_user = get_option( 'lucmcp_github_user', '' );
+        $log         = array_reverse( get_option( 'lucmcp_log', [] ) );
 
         $cmd = 'claude mcp add-json lucwp \'{"type":"http","url":"' . esc_url( $endpoint ) . '","headers":{"X-LucMCP-Token":"' . esc_attr( $token ) . '"}}\'';
+
+        $git_status = self::git_repo_status();
         ?>
         <div class="wrap">
         <h1>🔌 LucMCP Connector</h1>
-        <p style="color:#555">Claude Code integration for WordPress &mdash; <a href="https://lucmedia.pl" target="_blank">Lucmedia</a></p>
+        <p style="color:#555">Claude Code ↔ WordPress secure bridge &mdash; <a href="https://lucmedia.pl" target="_blank">Lucmedia</a></p>
 
+        <?php /* ── Connection ── */ ?>
         <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
             <h2 style="margin-top:0">Connection</h2>
             <table class="form-table" style="max-width:none">
@@ -52,30 +66,70 @@ class LucMCP_Admin {
 
             <h3>Register with Claude Code</h3>
             <p>Run this command once in your terminal (on your dev machine, not the server):</p>
-            <div style="background:#1e1e1e;color:#d4d4d4;padding:14px 18px;border-radius:6px;font-family:monospace;font-size:12.5px;word-break:break-all;position:relative">
-                <?php echo esc_html( $cmd ); ?>
-                <button onclick="navigator.clipboard.writeText(this.dataset.cmd);this.textContent='✓ Copied';setTimeout(()=>this.textContent='Copy',1500)"
-                    data-cmd="<?php echo esc_attr( $cmd ); ?>"
-                    style="position:absolute;top:10px;right:10px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px">Copy</button>
-            </div>
+            <?php self::code_block( $cmd ); ?>
             <p style="color:#888;font-size:12px;margin-top:6px">
                 Then verify: <code>claude mcp list</code> — you should see <strong>lucwp</strong> listed.
             </p>
 
             <h3>GitHub MCP (optional)</h3>
-            <p style="color:#555;font-size:13px">Add GitHub MCP to also let Claude Code commit and push directly. Replace <code>YOUR_GITHUB_PAT</code>:</p>
-            <div style="background:#1e1e1e;color:#d4d4d4;padding:12px 16px;border-radius:6px;font-family:monospace;font-size:12px;word-break:break-all">
-                claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp","headers":{"Authorization":"Bearer YOUR_GITHUB_PAT"}}'
-            </div>
+            <p style="color:#555;font-size:13px">Add GitHub MCP to let Claude Code work with PRs and issues. Replace <code>YOUR_GITHUB_PAT</code>:</p>
+            <?php self::code_block( 'claude mcp add-json github \'{"type":"http","url":"https://api.githubcopilot.com/mcp","headers":{"Authorization":"Bearer YOUR_GITHUB_PAT"}}\'' ); ?>
 
             <h3>Open in github.dev (VS Code web)</h3>
-            <p style="color:#555;font-size:13px">Once pushed to GitHub, open any file instantly in VS Code web editor:</p>
-            <div style="background:#1e1e1e;color:#d4d4d4;padding:12px 16px;border-radius:6px;font-family:monospace;font-size:12px">
-                https://github.dev/YOUR_ORG/YOUR_REPO/blob/main/path/to/file.css
-            </div>
+            <p style="color:#555;font-size:13px">Once pushed to GitHub, open any file instantly in VS Code web:</p>
+            <?php self::code_block( 'https://github.dev/YOUR_ORG/YOUR_REPO/blob/main/path/to/file.css' ); ?>
             <p style="color:#888;font-size:12px">Or press <kbd>.</kbd> on any GitHub repo page to open the whole repo in VS Code web.</p>
         </div>
 
+        <?php /* ── Git / GitHub status ── */ ?>
+        <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
+            <h2 style="margin-top:0">Version Control Status</h2>
+            <table class="form-table" style="max-width:none">
+                <tr>
+                    <th>Git repo</th>
+                    <td>
+                        <?php if ( $git_status['is_repo'] ): ?>
+                            <span style="color:#0a5;font-weight:600">✓ Initialised</span>
+                            <span style="color:#888;margin-left:8px">Branch: <code><?php echo esc_html( $git_status['branch'] ); ?></code></span>
+                        <?php else: ?>
+                            <span style="color:#c00">✗ Not initialised</span>
+                            <span style="color:#888;margin-left:8px">Use <code>lucwp_git_init</code> to set up a repo.</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <tr>
+                    <th>Remote origin</th>
+                    <td>
+                        <?php if ( $git_status['remote'] ): ?>
+                            <span style="color:#0a5;font-weight:600">✓ Configured</span>
+                            <code style="margin-left:8px"><?php echo esc_html( $git_status['remote_display'] ); ?></code>
+                        <?php else: ?>
+                            <span style="color:#c00">✗ Not configured</span>
+                            <span style="color:#888;margin-left:8px">Use <code>lucwp_git_remote_setup</code> with your GitHub PAT.</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php if ( $github_repo ): ?>
+                <tr>
+                    <th>GitHub repo</th>
+                    <td>
+                        <a href="<?php echo esc_url( $github_repo ); ?>" target="_blank"><?php echo esc_html( $github_repo ); ?></a>
+                        <?php if ( $github_user ): ?>
+                            &nbsp; (user: <code><?php echo esc_html( $github_user ); ?></code>)
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endif; ?>
+                <?php if ( $git_status['is_repo'] ): ?>
+                <tr>
+                    <th>Working tree</th>
+                    <td><pre style="margin:0;font-size:12px;max-height:120px;overflow:auto;background:#f6f6f6;padding:8px;border-radius:4px"><?php echo esc_html( $git_status['status'] ); ?></pre></td>
+                </tr>
+                <?php endif; ?>
+            </table>
+        </div>
+
+        <?php /* ── Settings ── */ ?>
         <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
             <h2 style="margin-top:0">Settings</h2>
             <form method="post" action="options.php">
@@ -85,7 +139,7 @@ class LucMCP_Admin {
                         <th>Allow file writes</th>
                         <td>
                             <label><input type="checkbox" name="lucmcp_allow_write" value="1" <?php checked( $allow_write ); ?> />
-                            Enable <code>lucwp_write_file</code> (lets Claude write/edit files)</label>
+                            Enable <code>lucwp_write_file</code> and <code>lucwp_patch_file</code></label>
                             <p class="description">⚠️ Only enable when actively working with Claude. Disable when idle.</p>
                         </td>
                     </tr>
@@ -93,13 +147,27 @@ class LucMCP_Admin {
                         <th>Allow Git operations</th>
                         <td>
                             <label><input type="checkbox" name="lucmcp_allow_git" value="1" <?php checked( $allow_git ); ?> />
-                            Enable <code>lucwp_git_*</code> tools (commit, push, branch)</label>
-                            <p class="description">Requires Git installed on the server and a configured repo in ABSPATH.</p>
+                            Enable <code>lucwp_git_*</code> tools (status, diff, pull, commit, push, branch, init, remote setup)</label>
+                            <p class="description">Requires Git installed on the server.</p>
                         </td>
                     </tr>
                     <tr>
                         <th>Git binary path</th>
                         <td><input type="text" name="lucmcp_git_path" value="<?php echo esc_attr( $git_path ); ?>" class="regular-text" placeholder="/usr/bin/git" /></td>
+                    </tr>
+                    <tr>
+                        <th>Git commit name</th>
+                        <td>
+                            <input type="text" name="lucmcp_git_user" value="<?php echo esc_attr( $git_user ); ?>" class="regular-text" placeholder="Your Name" />
+                            <p class="description">Used for <code>git config user.name</code> on this server. Required for commits.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>Git commit email</th>
+                        <td>
+                            <input type="text" name="lucmcp_git_email" value="<?php echo esc_attr( $git_email ); ?>" class="regular-text" placeholder="you@example.com" />
+                            <p class="description">Used for <code>git config user.email</code> on this server. Required for commits.</p>
+                        </td>
                     </tr>
                     <tr>
                         <th>Allowed IPs</th>
@@ -113,6 +181,7 @@ class LucMCP_Admin {
             </form>
         </div>
 
+        <?php /* ── Available tools ── */ ?>
         <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
             <h2 style="margin-top:0">Available tools</h2>
             <table class="widefat striped" style="font-size:13px">
@@ -128,6 +197,7 @@ class LucMCP_Admin {
             </table>
         </div>
 
+        <?php /* ── Activity log ── */ ?>
         <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
             <h2 style="margin-top:0">Recent activity log</h2>
             <?php if ( $log ): ?>
@@ -150,5 +220,73 @@ class LucMCP_Admin {
 
         </div>
         <?php
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static function code_block( string $text ): void {
+        ?>
+        <div style="background:#1e1e1e;color:#d4d4d4;padding:14px 18px;border-radius:6px;font-family:monospace;font-size:12.5px;word-break:break-all;position:relative">
+            <?php echo esc_html( $text ); ?>
+            <button onclick="navigator.clipboard.writeText(this.dataset.cmd);this.textContent='✓ Copied';setTimeout(()=>this.textContent='Copy',1500)"
+                data-cmd="<?php echo esc_attr( $text ); ?>"
+                style="position:absolute;top:10px;right:10px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px">Copy</button>
+        </div>
+        <?php
+    }
+
+    private static function git_repo_status(): array {
+        $git  = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
+        $cwd  = realpath( ABSPATH );
+        $prev = getcwd();
+        chdir( $cwd );
+
+        $is_repo = false;
+        $branch  = '';
+        $remote  = '';
+        $remote_display = '';
+        $status  = '';
+
+        $check = [];
+        exec( "$git rev-parse --is-inside-work-tree 2>&1", $check, $code );
+        if ( $code === 0 ) {
+            $is_repo = true;
+
+            $b = [];
+            exec( "$git rev-parse --abbrev-ref HEAD 2>&1", $b );
+            $branch = $b[0] ?? '';
+
+            $r = [];
+            exec( "$git remote get-url origin 2>&1", $r, $rc );
+            if ( $rc === 0 && ! empty( $r[0] ) ) {
+                $remote = $r[0];
+                // Strip embedded PAT from display URL
+                $remote_display = preg_replace( '#https?://[^@]+@#', 'https://', $remote );
+            }
+
+            $s = [];
+            exec( "$git status --short 2>&1", $s );
+            $status = $s ? implode( "\n", $s ) : '(clean)';
+        }
+
+        chdir( $prev );
+
+        return compact( 'is_repo', 'branch', 'remote', 'remote_display', 'status' );
+    }
+
+    private static function apply_git_identity(): void {
+        $user  = get_option( 'lucmcp_git_user', '' );
+        $email = get_option( 'lucmcp_git_email', '' );
+        if ( ! $user && ! $email ) return;
+
+        $git  = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
+        $cwd  = realpath( ABSPATH );
+        $prev = getcwd();
+        chdir( $cwd );
+
+        if ( $user )  exec( "$git config user.name "  . escapeshellarg( $user ) );
+        if ( $email ) exec( "$git config user.email " . escapeshellarg( $email ) );
+
+        chdir( $prev );
     }
 }

@@ -4,32 +4,46 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 /**
  * All MCP tool definitions + dispatcher.
  *
- * Tools exposed to Claude Code:
- *
- *  FILE OPS
- *   lucwp_read_file        – read a file relative to ABSPATH
- *   lucwp_write_file       – write/create a file (auto-backup)
+ * FILE OPS
+ *   lucwp_read_file        – read a file (with optional line range)
+ *   lucwp_patch_file       – replace a specific line range (surgical, safe)
+ *   lucwp_write_file       – full file write (timestamped backup, protected paths, PHP validation)
  *   lucwp_list_dir         – list directory contents
  *   lucwp_search_files     – search file contents (text/regex, by extension)
  *
- *  CSS
+ * CSS
  *   lucwp_css_search       – fast CSS selector/property/regex search
  *
- *  GIT
+ * GIT
  *   lucwp_git_status       – git status
  *   lucwp_git_diff         – git diff (optionally a specific file)
+ *   lucwp_git_pull         – git pull (fetch latest before working)
  *   lucwp_git_commit       – stage + commit (message required)
  *   lucwp_git_push         – git push
  *   lucwp_git_log          – recent commits
  *   lucwp_git_branch       – create / switch branch
+ *   lucwp_git_init         – initialise repo + configure remote
+ *   lucwp_git_remote_setup – add/update remote origin with PAT auth
  *
- *  WP INFO
+ * WP INFO
  *   lucwp_wp_info          – active theme, plugins, WP version, site URL
  *   lucwp_active_theme     – active theme root path
  */
 class LucMCP_Tools {
 
-    // ── Definitions (what Claude Code sees) ──────────────────────────────────
+    // ── Protected paths — never writable ─────────────────────────────────────
+
+    private static array $protected = [
+        'wp-config.php',
+        'wp-config-sample.php',
+        '.htaccess',
+        'wp-includes/',
+        'wp-admin/includes/',
+        'wp-admin/load-scripts.php',
+        'wp-admin/load-styles.php',
+    ];
+
+    // ── Definitions ───────────────────────────────────────────────────────────
 
     public static function definitions(): array {
         return [
@@ -40,7 +54,7 @@ class LucMCP_Tools {
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'path'       => [ 'type' => 'string', 'description' => 'Relative path from ABSPATH' ],
+                        'path'       => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH' ],
                         'start_line' => [ 'type' => 'integer', 'description' => 'Start line (1-based, optional)' ],
                         'end_line'   => [ 'type' => 'integer', 'description' => 'End line (1-based, optional)' ],
                     ],
@@ -48,13 +62,29 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_write_file',
-                'description' => 'Write (create or overwrite) a file on the WordPress server. A .bak backup is created automatically. Path relative to ABSPATH.',
+                'name'        => 'lucwp_patch_file',
+                'description' => 'Replace a specific line range in a file with new content. Safer than write_file — only the targeted lines change. A timestamped backup is created automatically. Path relative to ABSPATH.',
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'path'    => [ 'type' => 'string', 'description' => 'Relative path from ABSPATH' ],
-                        'content' => [ 'type' => 'string', 'description' => 'Full file content to write' ],
+                        'path'       => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH' ],
+                        'start_line' => [ 'type' => 'integer', 'description' => 'First line to replace (1-based, inclusive)' ],
+                        'end_line'   => [ 'type' => 'integer', 'description' => 'Last line to replace (1-based, inclusive)' ],
+                        'content'    => [ 'type' => 'string',  'description' => 'Replacement content for the line range' ],
+                        'dry_run'    => [ 'type' => 'boolean', 'description' => 'If true, return the resulting file without writing (preview mode)' ],
+                    ],
+                    'required' => [ 'path', 'start_line', 'end_line', 'content' ],
+                ],
+            ],
+            [
+                'name'        => 'lucwp_write_file',
+                'description' => 'Write (create or overwrite) a file on the WordPress server. A timestamped backup is created automatically. Core WP files are protected. PHP files are syntax-checked before writing. Path relative to ABSPATH.',
+                'inputSchema' => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'path'    => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH' ],
+                        'content' => [ 'type' => 'string',  'description' => 'Full file content to write' ],
+                        'dry_run' => [ 'type' => 'boolean', 'description' => 'If true, validate and return a preview without writing' ],
                     ],
                     'required' => [ 'path', 'content' ],
                 ],
@@ -65,11 +95,10 @@ class LucMCP_Tools {
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'path'      => [ 'type' => 'string', 'description' => 'Relative path from ABSPATH (empty = root)' ],
+                        'path'      => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH (empty = root)' ],
                         'recursive' => [ 'type' => 'boolean', 'description' => 'Recurse into subdirectories (default false)' ],
-                        'ext'       => [ 'type' => 'string', 'description' => 'Filter by extension e.g. "css" or "php"' ],
+                        'ext'       => [ 'type' => 'string',  'description' => 'Filter by extension e.g. "css" or "php"' ],
                     ],
-                    'required' => [],
                 ],
             ],
             [
@@ -78,9 +107,9 @@ class LucMCP_Tools {
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'query'     => [ 'type' => 'string', 'description' => 'Search string or regex' ],
-                        'path'      => [ 'type' => 'string', 'description' => 'Directory to search (relative to ABSPATH, default: whole WP root)' ],
-                        'ext'       => [ 'type' => 'string', 'description' => 'File extension to limit search (e.g. "php", "css", "js")' ],
+                        'query'     => [ 'type' => 'string',  'description' => 'Search string or regex' ],
+                        'path'      => [ 'type' => 'string',  'description' => 'Directory to search (relative to ABSPATH, default: whole WP root)' ],
+                        'ext'       => [ 'type' => 'string',  'description' => 'File extension to limit search (e.g. "php", "css", "js")' ],
                         'is_regex'  => [ 'type' => 'boolean', 'description' => 'Treat query as regex (default false)' ],
                         'max_files' => [ 'type' => 'integer', 'description' => 'Stop after N matching files (default 50)' ],
                     ],
@@ -126,14 +155,25 @@ class LucMCP_Tools {
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'file'   => [ 'type' => 'string', 'description' => 'Specific file (relative to ABSPATH) — optional' ],
+                        'file'   => [ 'type' => 'string',  'description' => 'Specific file (relative to ABSPATH) — optional' ],
                         'staged' => [ 'type' => 'boolean', 'description' => 'Show staged diff (git diff --cached)' ],
                     ],
                 ],
             ],
             [
+                'name'        => 'lucwp_git_pull',
+                'description' => 'Pull latest changes from the remote before working. Run this first to ensure you are not overwriting newer changes on the server.',
+                'inputSchema' => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'remote' => [ 'type' => 'string', 'description' => 'Remote name (default: origin)' ],
+                        'branch' => [ 'type' => 'string', 'description' => 'Branch to pull (default: current branch)' ],
+                    ],
+                ],
+            ],
+            [
                 'name'        => 'lucwp_git_commit',
-                'description' => 'Stage all changes (git add -A) and commit with a message.',
+                'description' => 'Stage changes and commit with a message. Specify paths to stage only those files, or leave empty to stage everything.',
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
@@ -174,10 +214,35 @@ class LucMCP_Tools {
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'name'   => [ 'type' => 'string', 'description' => 'Branch name' ],
+                        'name'   => [ 'type' => 'string',  'description' => 'Branch name' ],
                         'create' => [ 'type' => 'boolean', 'description' => 'Create branch if it does not exist (default false)' ],
                     ],
                     'required' => [ 'name' ],
+                ],
+            ],
+            [
+                'name'        => 'lucwp_git_init',
+                'description' => 'Initialise a Git repository in the WordPress root (or a subdirectory) and optionally set the remote origin. Safe to run on an existing repo — it will not overwrite history.',
+                'inputSchema' => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'path'       => [ 'type' => 'string', 'description' => 'Directory to initialise (relative to ABSPATH, default: root)' ],
+                        'remote_url' => [ 'type' => 'string', 'description' => 'Remote URL to set as origin (optional)' ],
+                        'branch'     => [ 'type' => 'string', 'description' => 'Default branch name (default: main)' ],
+                    ],
+                ],
+            ],
+            [
+                'name'        => 'lucwp_git_remote_setup',
+                'description' => 'Add or update the git remote origin, embedding a GitHub PAT for authenticated push/pull. The PAT is stored only in the server git config, not in WordPress options.',
+                'inputSchema' => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'repo_url' => [ 'type' => 'string', 'description' => 'GitHub repo URL, e.g. https://github.com/org/repo.git' ],
+                        'pat'      => [ 'type' => 'string', 'description' => 'GitHub Personal Access Token (repo scope)' ],
+                        'username' => [ 'type' => 'string', 'description' => 'GitHub username' ],
+                    ],
+                    'required' => [ 'repo_url', 'pat', 'username' ],
                 ],
             ],
             // --- WP info ---
@@ -198,43 +263,107 @@ class LucMCP_Tools {
 
     public static function dispatch( string $name, array $args ): mixed {
         return match ( $name ) {
-            'lucwp_read_file'    => self::read_file( $args ),
-            'lucwp_write_file'   => self::write_file( $args ),
-            'lucwp_list_dir'     => self::list_dir( $args ),
-            'lucwp_search_files' => self::search_files( $args ),
-            'lucwp_css_search'   => LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' ),
-            'lucwp_git_status'   => LucMCP_Git::status( $args ),
-            'lucwp_git_diff'     => LucMCP_Git::diff( $args ),
-            'lucwp_git_commit'   => LucMCP_Git::commit( $args ),
-            'lucwp_git_push'     => LucMCP_Git::push( $args ),
-            'lucwp_git_log'      => LucMCP_Git::log( $args ),
-            'lucwp_git_branch'   => LucMCP_Git::branch( $args ),
-            'lucwp_wp_info'      => self::wp_info(),
-            'lucwp_active_theme' => self::active_theme(),
-            default              => throw new \Exception( "Unknown tool: $name" ),
+            'lucwp_read_file'        => self::read_file( $args ),
+            'lucwp_patch_file'       => self::patch_file( $args ),
+            'lucwp_write_file'       => self::write_file( $args ),
+            'lucwp_list_dir'         => self::list_dir( $args ),
+            'lucwp_search_files'     => self::search_files( $args ),
+            'lucwp_css_search'       => LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' ),
+            'lucwp_git_status'       => LucMCP_Git::status( $args ),
+            'lucwp_git_diff'         => LucMCP_Git::diff( $args ),
+            'lucwp_git_pull'         => LucMCP_Git::pull( $args ),
+            'lucwp_git_commit'       => LucMCP_Git::commit( $args ),
+            'lucwp_git_push'         => LucMCP_Git::push( $args ),
+            'lucwp_git_log'          => LucMCP_Git::log( $args ),
+            'lucwp_git_branch'       => LucMCP_Git::branch( $args ),
+            'lucwp_git_init'         => LucMCP_Git::init( $args ),
+            'lucwp_git_remote_setup' => LucMCP_Git::remote_setup( $args ),
+            'lucwp_wp_info'          => self::wp_info(),
+            'lucwp_active_theme'     => self::active_theme(),
+            default                  => throw new \Exception( "Unknown tool: $name" ),
         };
     }
 
-    // ── File ops ──────────────────────────────────────────────────────────────
+    // ── Path resolution + protection ─────────────────────────────────────────
 
-    private static function resolve( string $rel ): string {
-        // Strip leading slash, prevent path traversal
+    public static function resolve( string $rel ): string {
         $rel  = ltrim( $rel, '/\\' );
-        $abs  = realpath( ABSPATH . $rel );
         $root = realpath( ABSPATH );
+        $abs  = realpath( ABSPATH . $rel );
 
         if ( $abs === false ) {
-            // File doesn't exist yet (write path)
             $abs = ABSPATH . $rel;
         }
 
-        // Security: must stay inside ABSPATH
-        if ( strpos( $abs, $root ) !== 0 ) {
+        if ( strpos( str_replace( '\\', '/', $abs ), str_replace( '\\', '/', $root ) ) !== 0 ) {
             throw new \Exception( "Path traversal blocked: $rel" );
         }
 
         return $abs;
     }
+
+    private static function check_write_enabled(): void {
+        if ( ! get_option( 'lucmcp_allow_write', false ) ) {
+            throw new \Exception( 'Write operations are disabled. Enable them in Tools → LucMCP → Settings.' );
+        }
+    }
+
+    private static function check_protected( string $rel ): void {
+        $rel = ltrim( str_replace( '\\', '/', $rel ), '/' );
+        foreach ( self::$protected as $guard ) {
+            if ( str_ends_with( $guard, '/' ) ) {
+                if ( str_starts_with( $rel, $guard ) ) {
+                    throw new \Exception( "Write blocked: '$rel' is inside a protected path ($guard)." );
+                }
+            } else {
+                if ( $rel === $guard ) {
+                    throw new \Exception( "Write blocked: '$rel' is a protected file." );
+                }
+            }
+        }
+    }
+
+    // ── Timestamped backup (keep last 5) ─────────────────────────────────────
+
+    private static function backup( string $abs_path ): string {
+        if ( ! is_file( $abs_path ) ) return '';
+
+        $stamp = date( 'Ymd-His' );
+        $bak   = $abs_path . '.' . $stamp . '.bak';
+        copy( $abs_path, $bak );
+
+        $baks = glob( $abs_path . '.*.bak' );
+        if ( $baks && count( $baks ) > 5 ) {
+            sort( $baks );
+            foreach ( array_slice( $baks, 0, count( $baks ) - 5 ) as $old ) {
+                @unlink( $old );
+            }
+        }
+
+        return $bak;
+    }
+
+    // ── PHP syntax validation ─────────────────────────────────────────────────
+
+    private static function validate_php( string $content, string $path ): void {
+        if ( strtolower( pathinfo( $path, PATHINFO_EXTENSION ) ) !== 'php' ) return;
+
+        $tmp = tempnam( sys_get_temp_dir(), 'lucmcp_php_' );
+        file_put_contents( $tmp, $content );
+
+        $php  = escapeshellarg( PHP_BINARY );
+        $out  = [];
+        $code = 0;
+        exec( "$php -l " . escapeshellarg( $tmp ) . ' 2>&1', $out, $code );
+        @unlink( $tmp );
+
+        if ( $code !== 0 ) {
+            $err = str_replace( $tmp, $path, implode( ' ', $out ) );
+            throw new \Exception( "PHP syntax error — file NOT written.\n$err" );
+        }
+    }
+
+    // ── File ops ──────────────────────────────────────────────────────────────
 
     private static function read_file( array $args ): string {
         $path = self::resolve( $args['path'] );
@@ -247,9 +376,7 @@ class LucMCP_Tools {
         $end   = isset( $args['end_line'] )   ? min( count( $lines ), (int) $args['end_line'] ) : count( $lines );
 
         $slice = array_slice( $lines, $start, $end - $start );
-
-        // Return with line numbers
-        $out = [];
+        $out   = [];
         foreach ( $slice as $i => $line ) {
             $out[] = sprintf( '%5d  %s', $start + $i + 1, $line );
         }
@@ -257,17 +384,67 @@ class LucMCP_Tools {
         return implode( "\n", $out );
     }
 
-    private static function write_file( array $args ): string {
+    private static function patch_file( array $args ): string {
         self::check_write_enabled();
-        $path    = self::resolve( $args['path'] );
-        $content = $args['content'] ?? '';
+        self::check_protected( $args['path'] );
 
-        // Backup existing file
-        if ( is_file( $path ) ) {
-            copy( $path, $path . '.bak' );
+        $path    = self::resolve( $args['path'] );
+        if ( ! is_file( $path ) ) throw new \Exception( "File not found: {$args['path']}" );
+
+        $start   = max( 1, (int) $args['start_line'] );
+        $end     = max( $start, (int) $args['end_line'] );
+        $content = $args['content'] ?? '';
+        $dry_run = ! empty( $args['dry_run'] );
+
+        $lines = file( $path );
+        if ( $lines === false ) throw new \Exception( "Cannot read file: {$args['path']}" );
+
+        $total = count( $lines );
+        if ( $start > $total ) throw new \Exception( "start_line ($start) exceeds file length ($total lines)." );
+
+        // Ensure replacement ends with newline
+        $replacement = $content;
+        if ( $replacement !== '' && ! str_ends_with( $replacement, "\n" ) ) {
+            $replacement .= "\n";
         }
 
-        // Create directories if needed
+        $new_lines = array_merge(
+            array_slice( $lines, 0, $start - 1 ),
+            [ $replacement ],
+            array_slice( $lines, $end )
+        );
+        $new_content = implode( '', $new_lines );
+
+        self::validate_php( $new_content, $args['path'] );
+
+        if ( $dry_run ) {
+            return "DRY RUN — nothing written.\n\nResult preview:\n" . $new_content;
+        }
+
+        $bak   = self::backup( $path );
+        $bytes = file_put_contents( $path, $new_content );
+        if ( $bytes === false ) throw new \Exception( "Write failed: {$args['path']}" );
+
+        LucMCP_Auth::log( 'PATCH_FILE', [ 'path' => $args['path'], 'lines' => "$start-$end" ] );
+        return "Patched {$args['path']} (lines $start–$end replaced). Backup: " . basename( $bak );
+    }
+
+    private static function write_file( array $args ): string {
+        self::check_write_enabled();
+        self::check_protected( $args['path'] );
+
+        $path    = self::resolve( $args['path'] );
+        $content = $args['content'] ?? '';
+        $dry_run = ! empty( $args['dry_run'] );
+
+        self::validate_php( $content, $args['path'] );
+
+        if ( $dry_run ) {
+            return "DRY RUN — nothing written.\n\nContent preview (" . strlen( $content ) . " bytes):\n" . $content;
+        }
+
+        $bak = self::backup( $path );
+
         $dir = dirname( $path );
         if ( ! is_dir( $dir ) ) {
             wp_mkdir_p( $dir );
@@ -276,7 +453,9 @@ class LucMCP_Tools {
         $bytes = file_put_contents( $path, $content );
         if ( $bytes === false ) throw new \Exception( "Write failed: {$args['path']}" );
 
-        return "Written $bytes bytes to {$args['path']} (backup: {$args['path']}.bak)";
+        LucMCP_Auth::log( 'WRITE_FILE', [ 'path' => $args['path'], 'bytes' => $bytes ] );
+        $bak_note = $bak ? ' Backup: ' . basename( $bak ) . '.' : '';
+        return "Written $bytes bytes to {$args['path']}.$bak_note";
     }
 
     private static function list_dir( array $args ): string {
@@ -301,18 +480,15 @@ class LucMCP_Tools {
         foreach ( $items as $item ) {
             if ( $item === '.' || $item === '..' ) continue;
             $abs = $dir . DIRECTORY_SEPARATOR . $item;
-            $rel = str_replace( $base . DIRECTORY_SEPARATOR, '', $abs );
 
             if ( is_dir( $abs ) ) {
                 if ( in_array( $item, $skip, true ) ) continue;
                 $out[] = str_repeat( '  ', $depth ) . "📁 $item/";
-                if ( $recursive ) {
-                    self::scan_dir( $base, $abs, true, $ext, $out, $depth + 1 );
-                }
+                if ( $recursive ) self::scan_dir( $base, $abs, true, $ext, $out, $depth + 1 );
             } else {
                 if ( $ext && strtolower( pathinfo( $item, PATHINFO_EXTENSION ) ) !== $ext ) continue;
-                $size  = filesize( $abs );
-                $out[] = str_repeat( '  ', $depth ) . "  $item  (" . self::human_size( $size ) . ")";
+                if ( preg_match( '/\.\d{8}-\d{6}\.bak$/', $item ) ) continue;
+                $out[] = str_repeat( '  ', $depth ) . "  $item  (" . self::human_size( filesize( $abs ) ) . ")";
             }
         }
     }
@@ -327,14 +503,12 @@ class LucMCP_Tools {
         $base = $rel ? self::resolve( $rel ) : realpath( ABSPATH );
         if ( ! is_dir( $base ) ) throw new \Exception( "Not a directory: $rel" );
 
-        $files   = [];
+        $files = [];
         self::collect_files( $base, $files, $ext );
 
-        $pattern = $is_regex
-            ? '/' . $query . '/i'
-            : null;
-
+        $pattern = $is_regex ? '/' . $query . '/i' : null;
         $results = [];
+
         foreach ( $files as $file ) {
             if ( count( $results ) >= $max ) break;
             $lines = @file( $file, FILE_IGNORE_NEW_LINES );
@@ -346,7 +520,6 @@ class LucMCP_Tools {
                     : ( stripos( $line, $query ) !== false );
 
                 if ( $match ) {
-                    $relpath = str_replace( realpath( ABSPATH ) . DIRECTORY_SEPARATOR, '', $file );
                     $results[ $file ][] = ( $i + 1 ) . ': ' . trim( $line );
                 }
             }
@@ -378,6 +551,7 @@ class LucMCP_Tools {
                     function ( $c, $k, $it ) use ( $skip, $ext ) {
                         if ( $it->hasChildren() ) return ! in_array( $c->getFilename(), $skip, true );
                         if ( ! $c->isFile() ) return false;
+                        if ( preg_match( '/\.\d{8}-\d{6}\.bak$/', $c->getFilename() ) ) return false;
                         if ( $ext && strtolower( $c->getExtension() ) !== strtolower( $ext ) ) return false;
                         return $c->getSize() < 3 * 1024 * 1024;
                     }
@@ -414,12 +588,6 @@ class LucMCP_Tools {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-
-    private static function check_write_enabled(): void {
-        if ( ! get_option( 'lucmcp_allow_write', false ) ) {
-            throw new \Exception( 'Write operations are disabled. Enable them in LucMCP settings.' );
-        }
-    }
 
     private static function human_size( int $bytes ): string {
         if ( $bytes < 1024 ) return "$bytes B";
