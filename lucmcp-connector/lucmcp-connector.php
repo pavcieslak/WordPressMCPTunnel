@@ -3,7 +3,7 @@
  * Plugin Name: LucMCP Connector
  * Plugin URI:  https://lucmedia.pl
  * Description: Exposes a secure MCP HTTP endpoint so Claude Code can read, search, and write WordPress theme/plugin files and commit via Git.
- * Version:     1.0.0
+ * Version:     1.1.0
  * Author:      Lucmedia
  * Author URI:  https://lucmedia.pl
  * License:     GPL-2.0+
@@ -11,7 +11,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) exit;
 
-define( 'LUCMCP_VERSION', '1.0.0' );
+define( 'LUCMCP_VERSION', '1.1.0' );
 define( 'LUCMCP_DIR',     plugin_dir_path( __FILE__ ) );
 
 require_once LUCMCP_DIR . 'includes/class-lucmcp-auth.php';

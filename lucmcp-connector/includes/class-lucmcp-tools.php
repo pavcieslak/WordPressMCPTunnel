@@ -249,12 +249,12 @@ class LucMCP_Tools {
             [
                 'name'        => 'lucwp_wp_info',
                 'description' => 'Return WordPress site info: version, site URL, active theme, active plugins, PHP version, WP root path.',
-                'inputSchema' => [ 'type' => 'object', 'properties' => [] ],
+                'inputSchema' => [ 'type' => 'object', 'properties' => new stdClass() ],
             ],
             [
                 'name'        => 'lucwp_active_theme',
                 'description' => 'Return the absolute path to the active theme directory (useful for scoping file operations).',
-                'inputSchema' => [ 'type' => 'object', 'properties' => [] ],
+                'inputSchema' => [ 'type' => 'object', 'properties' => new stdClass() ],
             ],
         ];
     }

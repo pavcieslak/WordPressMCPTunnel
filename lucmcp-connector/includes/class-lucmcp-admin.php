@@ -58,7 +58,8 @@ class LucMCP_Admin {
         $ssh_ready   = $ssh_host && $ssh_user;
         if ( $ssh_ready ) {
             $ssh_args = [ '-o', 'StrictHostKeyChecking=no' ];
-            if ( $ssh_key )            { $ssh_args[] = '-i'; $ssh_args[] = $ssh_key; }
+            $key_path = $ssh_key ?: '~/.ssh/YOUR_PRIVATE_KEY';
+            $ssh_args[] = '-i'; $ssh_args[] = $key_path;
             if ( $ssh_port && $ssh_port !== '22' ) { $ssh_args[] = '-p'; $ssh_args[] = $ssh_port; }
             $ssh_args[] = $ssh_user . '@' . $ssh_host;
             $ssh_args[] = 'php';
@@ -251,10 +252,10 @@ class LucMCP_Admin {
                         </td>
                     </tr>
                     <tr>
-                        <th>SSH key path <span style="font-weight:normal">(on your dev machine)</span></th>
+                        <th>SSH key path <span style="font-weight:normal">(on your local machine)</span></th>
                         <td>
                             <input type="text" name="lucmcp_ssh_key" value="<?php echo esc_attr( $ssh_key ); ?>" class="large-text" placeholder="~/.ssh/YOUR_PRIVATE_KEY" />
-                            <p class="description">Absolute path to your private SSH key on your <strong>local</strong> machine. Leave empty to use the default SSH key.</p>
+                            <p class="description">Path to your <strong>private</strong> SSH key on your <strong>local dev machine</strong> (not the server). Example: <code>~/.ssh/YOUR_PRIVATE_KEY</code>. If left empty the generated command uses <code>~/.ssh/YOUR_PRIVATE_KEY</code> as placeholder — replace it with your actual key.</p>
                         </td>
                     </tr>
                 </table>
@@ -321,8 +322,8 @@ class LucMCP_Admin {
             $title = 'Claude last seen ' . $seconds_ago . 's ago';
         } else {
             $state = 'idle';
-            $label = 'MCP';
-            $title = $last_seen ? 'Claude last seen ' . human_time_diff( $last_seen ) . ' ago' : 'Claude not connected';
+            $label = 'MCP · Offline';
+            $title = $last_seen ? 'Claude last seen ' . human_time_diff( $last_seen ) . ' ago' : 'Not connected — run the setup command';
         }
 
         $wp_admin_bar->add_node( [
@@ -367,7 +368,7 @@ class LucMCP_Admin {
             background: #f59e0b;
         }
         .lucmcp-ab-dot--idle {
-            background: #6b7280;
+            background: #ef4444;
         }
         @keyframes lucmcp-pulse {
             0%   { box-shadow: 0 0 0 0   rgba(34,197,94,0.7); }
@@ -411,11 +412,11 @@ class LucMCP_Admin {
                         setState('recent', 'MCP · Recent', 'Claude last seen ' + data.seconds_ago + 's ago');
                     } else {
                         var when = data.last_seen ? 'last seen a while ago' : 'not connected';
-                        setState('idle', 'MCP', 'Claude ' + when);
+                        setState('idle', 'MCP · Offline', 'Claude ' + when);
                     }
                 })
                 .catch(function() {
-                    setState('idle', 'MCP', 'Status unavailable');
+                    setState('idle', 'MCP · Offline', 'Status unavailable');
                 });
             }
 
