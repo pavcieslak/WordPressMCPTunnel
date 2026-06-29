@@ -1,6 +1,6 @@
 <?php
 /**
- * MCP stdio transport for LucMCP Connector.
+ * MCP stdio transport for WP MCP Tunnel.
  *
  * Invoked over SSH by Claude Code:
  *   php /path/to/wp-content/plugins/lucmcp-connector/mcp-stdio.php
@@ -15,7 +15,7 @@ error_reporting( 0 );
 
 define( 'LUCMCP_PLUGIN_DIR', __DIR__ . '/' );
 define( 'LUCMCP_WP_ROOT', dirname( dirname( dirname( dirname( __FILE__ ) ) ) ) );
-define( 'LUCMCP_VERSION', '1.0.0' );
+define( 'LUCMCP_VERSION', '1.2.0' );
 
 // Define ABSPATH so class files (which check for it) can be included
 if ( ! defined( 'ABSPATH' ) ) {
@@ -48,7 +48,7 @@ while ( ! feof( STDIN ) ) {
             mcp_write( $id, [
                 'protocolVersion' => '2024-11-05',
                 'capabilities'    => [ 'tools' => new stdClass() ],
-                'serverInfo'      => [ 'name' => 'lucwp-ssh', 'version' => LUCMCP_VERSION ],
+                'serverInfo'      => [ 'name' => 'wpmcp-ssh', 'version' => LUCMCP_VERSION ],
             ] );
             break;
 

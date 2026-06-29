@@ -5,29 +5,29 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  * All MCP tool definitions + dispatcher.
  *
  * FILE OPS
- *   lucwp_read_file        – read a file (with optional line range)
- *   lucwp_patch_file       – replace a specific line range (surgical, safe)
- *   lucwp_write_file       – full file write (timestamped backup, protected paths, PHP validation)
- *   lucwp_list_dir         – list directory contents
- *   lucwp_search_files     – search file contents (text/regex, by extension)
+ *   wpmcp_read_file        – read a file (with optional line range)
+ *   wpmcp_patch_file       – replace a specific line range (surgical, safe)
+ *   wpmcp_write_file       – full file write (timestamped backup, protected paths, PHP validation)
+ *   wpmcp_list_dir         – list directory contents
+ *   wpmcp_search_files     – search file contents (text/regex, by extension)
  *
  * CSS
- *   lucwp_css_search       – fast CSS selector/property/regex search
+ *   wpmcp_css_search       – fast CSS selector/property/regex search
  *
  * GIT
- *   lucwp_git_status       – git status
- *   lucwp_git_diff         – git diff (optionally a specific file)
- *   lucwp_git_pull         – git pull (fetch latest before working)
- *   lucwp_git_commit       – stage + commit (message required)
- *   lucwp_git_push         – git push
- *   lucwp_git_log          – recent commits
- *   lucwp_git_branch       – create / switch branch
- *   lucwp_git_init         – initialise repo + configure remote
- *   lucwp_git_remote_setup – add/update remote origin with PAT auth
+ *   wpmcp_git_status       – git status
+ *   wpmcp_git_diff         – git diff (optionally a specific file)
+ *   wpmcp_git_pull         – git pull (fetch latest before working)
+ *   wpmcp_git_commit       – stage + commit (message required)
+ *   wpmcp_git_push         – git push
+ *   wpmcp_git_log          – recent commits
+ *   wpmcp_git_branch       – create / switch branch
+ *   wpmcp_git_init         – initialise repo + configure remote
+ *   wpmcp_git_remote_setup – add/update remote origin with PAT auth
  *
  * WP INFO
- *   lucwp_wp_info          – active theme, plugins, WP version, site URL
- *   lucwp_active_theme     – active theme root path
+ *   wpmcp_wp_info          – active theme, plugins, WP version, site URL
+ *   wpmcp_active_theme     – active theme root path
  */
 class LucMCP_Tools {
 
@@ -49,7 +49,7 @@ class LucMCP_Tools {
         return [
             // --- File ops ---
             [
-                'name'        => 'lucwp_read_file',
+                'name'        => 'wpmcp_read_file',
                 'description' => 'Read the contents of a file on the WordPress server. Path is relative to ABSPATH (e.g. wp-content/themes/mytheme/style.css).',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -62,7 +62,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_patch_file',
+                'name'        => 'wpmcp_patch_file',
                 'description' => 'Replace a specific line range in a file with new content. Safer than write_file — only the targeted lines change. A timestamped backup is created automatically. Path relative to ABSPATH.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -77,7 +77,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_write_file',
+                'name'        => 'wpmcp_write_file',
                 'description' => 'Write (create or overwrite) a file on the WordPress server. A timestamped backup is created automatically. Core WP files are protected. PHP files are syntax-checked before writing. Path relative to ABSPATH.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -90,7 +90,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_list_dir',
+                'name'        => 'wpmcp_list_dir',
                 'description' => 'List files and subdirectories at a path. Path relative to ABSPATH.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -102,7 +102,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_search_files',
+                'name'        => 'wpmcp_search_files',
                 'description' => 'Search file contents for a text string or regex across the WP directory. Returns matching file paths + line numbers.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -118,7 +118,7 @@ class LucMCP_Tools {
             ],
             // --- CSS ---
             [
-                'name'        => 'lucwp_css_search',
+                'name'        => 'wpmcp_css_search',
                 'description' => 'Search all CSS files in the WordPress/theme/plugin directories for a selector, property, value, or regex. Returns file path, line number, and context.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -140,7 +140,7 @@ class LucMCP_Tools {
             ],
             // --- Git ---
             [
-                'name'        => 'lucwp_git_status',
+                'name'        => 'wpmcp_git_status',
                 'description' => 'Run git status in the WordPress root (or a specified path).',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -150,7 +150,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_diff',
+                'name'        => 'wpmcp_git_diff',
                 'description' => 'Show git diff. Optionally limit to a specific file.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -161,7 +161,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_pull',
+                'name'        => 'wpmcp_git_pull',
                 'description' => 'Pull latest changes from the remote before working. Run this first to ensure you are not overwriting newer changes on the server.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -172,7 +172,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_commit',
+                'name'        => 'wpmcp_git_commit',
                 'description' => 'Stage changes and commit with a message. Specify paths to stage only those files, or leave empty to stage everything.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -188,7 +188,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_push',
+                'name'        => 'wpmcp_git_push',
                 'description' => 'Push current branch to remote (origin by default).',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -199,7 +199,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_log',
+                'name'        => 'wpmcp_git_log',
                 'description' => 'Show recent git commit log.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -209,7 +209,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_branch',
+                'name'        => 'wpmcp_git_branch',
                 'description' => 'Create a new branch or switch to an existing one.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -221,7 +221,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_init',
+                'name'        => 'wpmcp_git_init',
                 'description' => 'Initialise a Git repository in the WordPress root (or a subdirectory) and optionally set the remote origin. Safe to run on an existing repo — it will not overwrite history.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -233,7 +233,7 @@ class LucMCP_Tools {
                 ],
             ],
             [
-                'name'        => 'lucwp_git_remote_setup',
+                'name'        => 'wpmcp_git_remote_setup',
                 'description' => 'Add or update the git remote origin, embedding a GitHub PAT for authenticated push/pull. The PAT is stored only in the server git config, not in WordPress options.',
                 'inputSchema' => [
                     'type'       => 'object',
@@ -247,12 +247,12 @@ class LucMCP_Tools {
             ],
             // --- WP info ---
             [
-                'name'        => 'lucwp_wp_info',
+                'name'        => 'wpmcp_wp_info',
                 'description' => 'Return WordPress site info: version, site URL, active theme, active plugins, PHP version, WP root path.',
                 'inputSchema' => [ 'type' => 'object', 'properties' => new stdClass() ],
             ],
             [
-                'name'        => 'lucwp_active_theme',
+                'name'        => 'wpmcp_active_theme',
                 'description' => 'Return the absolute path to the active theme directory (useful for scoping file operations).',
                 'inputSchema' => [ 'type' => 'object', 'properties' => new stdClass() ],
             ],
@@ -263,23 +263,23 @@ class LucMCP_Tools {
 
     public static function dispatch( string $name, array $args ) {
         switch ( $name ) {
-            case 'lucwp_read_file':        return self::read_file( $args );
-            case 'lucwp_patch_file':       return self::patch_file( $args );
-            case 'lucwp_write_file':       return self::write_file( $args );
-            case 'lucwp_list_dir':         return self::list_dir( $args );
-            case 'lucwp_search_files':     return self::search_files( $args );
-            case 'lucwp_css_search':       return LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' );
-            case 'lucwp_git_status':       return LucMCP_Git::status( $args );
-            case 'lucwp_git_diff':         return LucMCP_Git::diff( $args );
-            case 'lucwp_git_pull':         return LucMCP_Git::pull( $args );
-            case 'lucwp_git_commit':       return LucMCP_Git::commit( $args );
-            case 'lucwp_git_push':         return LucMCP_Git::push( $args );
-            case 'lucwp_git_log':          return LucMCP_Git::log( $args );
-            case 'lucwp_git_branch':       return LucMCP_Git::branch( $args );
-            case 'lucwp_git_init':         return LucMCP_Git::init( $args );
-            case 'lucwp_git_remote_setup': return LucMCP_Git::remote_setup( $args );
-            case 'lucwp_wp_info':          return self::wp_info();
-            case 'lucwp_active_theme':     return self::active_theme();
+            case 'wpmcp_read_file':        return self::read_file( $args );
+            case 'wpmcp_patch_file':       return self::patch_file( $args );
+            case 'wpmcp_write_file':       return self::write_file( $args );
+            case 'wpmcp_list_dir':         return self::list_dir( $args );
+            case 'wpmcp_search_files':     return self::search_files( $args );
+            case 'wpmcp_css_search':       return LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' );
+            case 'wpmcp_git_status':       return LucMCP_Git::status( $args );
+            case 'wpmcp_git_diff':         return LucMCP_Git::diff( $args );
+            case 'wpmcp_git_pull':         return LucMCP_Git::pull( $args );
+            case 'wpmcp_git_commit':       return LucMCP_Git::commit( $args );
+            case 'wpmcp_git_push':         return LucMCP_Git::push( $args );
+            case 'wpmcp_git_log':          return LucMCP_Git::log( $args );
+            case 'wpmcp_git_branch':       return LucMCP_Git::branch( $args );
+            case 'wpmcp_git_init':         return LucMCP_Git::init( $args );
+            case 'wpmcp_git_remote_setup': return LucMCP_Git::remote_setup( $args );
+            case 'wpmcp_wp_info':          return self::wp_info();
+            case 'wpmcp_active_theme':     return self::active_theme();
             default:                       throw new \Exception( "Unknown tool: $name" );
         }
     }

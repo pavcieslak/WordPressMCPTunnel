@@ -4,7 +4,7 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 class LucMCP_Admin {
 
     public static function register(): void {
-        add_management_page( 'LucMCP Connector', 'LucMCP', 'manage_options', 'lucmcp', [ __CLASS__, 'page' ] );
+        add_management_page( 'WP MCP Tunnel', 'WP MCP', 'manage_options', 'lucmcp', [ __CLASS__, 'page' ] );
     }
 
     public static function settings(): void {
@@ -35,7 +35,7 @@ class LucMCP_Admin {
         }
 
         $token       = get_option( 'lucmcp_token', '(not set)' );
-        $endpoint    = get_rest_url( null, 'lucmcp/v1' );
+        $endpoint    = get_rest_url( null, 'wpmcp/v1' );
         $allow_write = get_option( 'lucmcp_allow_write', false );
         $allow_git   = get_option( 'lucmcp_allow_git', false );
         $allowed_ips = get_option( 'lucmcp_allowed_ips', '' );
@@ -50,7 +50,7 @@ class LucMCP_Admin {
         $github_user = get_option( 'lucmcp_github_user', '' );
         $log         = array_reverse( get_option( 'lucmcp_log', [] ) );
 
-        $cmd = 'claude mcp add-json lucwp \'{"type":"http","url":"' . esc_url( $endpoint ) . '","headers":{"X-LucMCP-Token":"' . esc_attr( $token ) . '"}}\'';
+        $cmd = 'claude mcp add-json wpmcp \'{"type":"http","url":"' . esc_url( $endpoint ) . '","headers":{"X-WPMCPTunnel-Token":"' . esc_attr( $token ) . '"}}\'';
 
         // Build SSH stdio command
         $stdio_php   = WP_PLUGIN_DIR . '/lucmcp-connector/mcp-stdio.php';
@@ -64,7 +64,7 @@ class LucMCP_Admin {
             $ssh_args[] = $ssh_user . '@' . $ssh_host;
             $ssh_args[] = 'php';
             $ssh_args[] = $stdio_php;
-            $ssh_cmd = 'claude mcp add-json lucwp-ssh \'' . json_encode( [
+            $ssh_cmd = 'claude mcp add-json wpmcp-ssh \'' . json_encode( [
                 'type'    => 'stdio',
                 'command' => 'ssh',
                 'args'    => $ssh_args,
@@ -74,8 +74,8 @@ class LucMCP_Admin {
         $git_status = self::git_repo_status();
         ?>
         <div class="wrap">
-        <h1>🔌 LucMCP Connector</h1>
-        <p style="color:#555">Claude Code ↔ WordPress secure bridge &mdash; <a href="https://lucmedia.pl" target="_blank">Lucmedia</a></p>
+        <h1>🔌 WP MCP Tunnel</h1>
+        <p style="color:#555">Claude Code ↔ WordPress secure bridge &mdash; <a href="https://github.com/pavcieslak/WordPressMCPTunnel" target="_blank">GitHub</a></p>
 
         <?php /* ── Connection ── */ ?>
         <div style="background:#fff;border:1px solid #ddd;border-radius:8px;padding:20px 24px;margin:16px 0;max-width:860px">
@@ -98,7 +98,7 @@ class LucMCP_Admin {
             <?php if ( $ssh_ready ): ?>
                 <?php self::code_block( $ssh_cmd ); ?>
                 <p style="color:#888;font-size:12px;margin-top:6px">
-                    Verify: <code>claude mcp list</code> — you should see <strong>lucwp-ssh</strong> listed.
+                    Verify: <code>claude mcp list</code> — you should see <strong>wpmcp-ssh</strong> listed.
                 </p>
             <?php else: ?>
                 <div style="background:#fff8e1;border-left:4px solid #f0a500;padding:10px 14px;border-radius:4px;font-size:13px">
@@ -110,7 +110,7 @@ class LucMCP_Admin {
             <p style="color:#555;font-size:13px">Use only if SSH is not available. May be blocked by CDN/WAF on some hosts.</p>
             <?php self::code_block( $cmd ); ?>
             <p style="color:#888;font-size:12px;margin-top:6px">
-                Verify: <code>claude mcp list</code> — you should see <strong>lucwp</strong> listed.
+                Verify: <code>claude mcp list</code> — you should see <strong>wpmcp</strong> listed.
             </p>
 
             <h3>GitHub MCP (optional)</h3>
@@ -130,7 +130,7 @@ class LucMCP_Admin {
             <div style="background:#fff8e1;border-left:4px solid #f0a500;padding:12px 16px;border-radius:4px;margin-bottom:12px">
                 <strong>⚠️ Shell execution is disabled on this server.</strong><br>
                 <span style="font-size:13px;color:#555">
-                    Git tools (<code>lucwp_git_*</code>) require the PHP <code>exec()</code> function, which your hosting provider has disabled.
+                    Git tools (<code>wpmcp_git_*</code>) require the PHP <code>exec()</code> function, which your hosting provider has disabled.
                     File read/write and CSS search tools work normally.<br><br>
                     To enable Git support, ask your host to allow <code>exec()</code> for your account, or switch to a VPS/dedicated server.
                 </span>
@@ -145,7 +145,7 @@ class LucMCP_Admin {
                             <span style="color:#888;margin-left:8px">Branch: <code><?php echo esc_html( $git_status['branch'] ); ?></code></span>
                         <?php else: ?>
                             <span style="color:#c00">✗ Not initialised</span>
-                            <span style="color:#888;margin-left:8px">Use <code>lucwp_git_init</code> to set up a repo.</span>
+                            <span style="color:#888;margin-left:8px">Use <code>wpmcp_git_init</code> to set up a repo.</span>
                         <?php endif; ?>
                     </td>
                 </tr>
@@ -157,7 +157,7 @@ class LucMCP_Admin {
                             <code style="margin-left:8px"><?php echo esc_html( $git_status['remote_display'] ); ?></code>
                         <?php else: ?>
                             <span style="color:#c00">✗ Not configured</span>
-                            <span style="color:#888;margin-left:8px">Use <code>lucwp_git_remote_setup</code> with your GitHub PAT.</span>
+                            <span style="color:#888;margin-left:8px">Use <code>wpmcp_git_remote_setup</code> with your GitHub PAT.</span>
                         <?php endif; ?>
                     </td>
                 </tr>
@@ -192,7 +192,7 @@ class LucMCP_Admin {
                         <th>Allow file writes</th>
                         <td>
                             <label><input type="checkbox" name="lucmcp_allow_write" value="1" <?php checked( $allow_write ); ?> />
-                            Enable <code>lucwp_write_file</code> and <code>lucwp_patch_file</code></label>
+                            Enable <code>wpmcp_write_file</code> and <code>wpmcp_patch_file</code></label>
                             <p class="description">⚠️ Only enable when actively working with Claude. Disable when idle.</p>
                         </td>
                     </tr>
@@ -200,7 +200,7 @@ class LucMCP_Admin {
                         <th>Allow Git operations</th>
                         <td>
                             <label><input type="checkbox" name="lucmcp_allow_git" value="1" <?php checked( $allow_git ); ?> />
-                            Enable <code>lucwp_git_*</code> tools (status, diff, pull, commit, push, branch, init, remote setup)</label>
+                            Enable <code>wpmcp_git_*</code> tools (status, diff, pull, commit, push, branch, init, remote setup)</label>
                             <p class="description">Requires Git installed on the server.</p>
                         </td>
                     </tr>
@@ -229,11 +229,11 @@ class LucMCP_Admin {
                             <p class="description">One IP per line. Leave empty to allow any IP (token still required). Your current IP: <code><?php echo esc_html( $_SERVER['REMOTE_ADDR'] ?? '' ); ?></code></p>
                         </td>
                     </tr>
-                    <tr><td colspan="2"><hr style="margin:8px 0"><strong>SSH Connection (for lucwp-ssh stdio transport)</strong></td></tr>
+                    <tr><td colspan="2"><hr style="margin:8px 0"><strong>SSH Connection (for wpmcp-ssh stdio transport)</strong></td></tr>
                     <tr>
                         <th>SSH host</th>
                         <td>
-                            <input type="text" name="lucmcp_ssh_host" value="<?php echo esc_attr( $ssh_host ); ?>" class="regular-text" placeholder="YOUR_SERVER_IP" />
+                            <input type="text" name="lucmcp_ssh_host" value="<?php echo esc_attr( $ssh_host ); ?>" class="regular-text" placeholder="your.server.ip" />
                             <p class="description">Server IP or hostname used to SSH into this WordPress server.</p>
                         </td>
                     </tr>
@@ -241,21 +241,21 @@ class LucMCP_Admin {
                         <th>SSH port</th>
                         <td>
                             <input type="text" name="lucmcp_ssh_port" value="<?php echo esc_attr( $ssh_port ); ?>" class="small-text" placeholder="22" />
-                            <p class="description">Default is 22. Hostinger often uses a custom port (e.g. 65002).</p>
+                            <p class="description">Default is 22. Some managed hosts use a custom port — check your hosting panel.</p>
                         </td>
                     </tr>
                     <tr>
                         <th>SSH username</th>
                         <td>
-                            <input type="text" name="lucmcp_ssh_user" value="<?php echo esc_attr( $ssh_user ); ?>" class="regular-text" placeholder="YOUR_SSH_USER" />
+                            <input type="text" name="lucmcp_ssh_user" value="<?php echo esc_attr( $ssh_user ); ?>" class="regular-text" placeholder="your_ssh_user" />
                             <p class="description">Hosting account username for SSH login.</p>
                         </td>
                     </tr>
                     <tr>
                         <th>SSH key path <span style="font-weight:normal">(on your local machine)</span></th>
                         <td>
-                            <input type="text" name="lucmcp_ssh_key" value="<?php echo esc_attr( $ssh_key ); ?>" class="large-text" placeholder="~/.ssh/YOUR_PRIVATE_KEY" />
-                            <p class="description">Path to your <strong>private</strong> SSH key on your <strong>local dev machine</strong> (not the server). Example: <code>~/.ssh/YOUR_PRIVATE_KEY</code>. If left empty the generated command uses <code>~/.ssh/YOUR_PRIVATE_KEY</code> as placeholder — replace it with your actual key.</p>
+                            <input type="text" name="lucmcp_ssh_key" value="<?php echo esc_attr( $ssh_key ); ?>" class="large-text" placeholder="~/.ssh/id_ed25519" />
+                            <p class="description">Path to your <strong>private</strong> SSH key on your <strong>local dev machine</strong> (not the server). Example: <code>~/.ssh/id_ed25519</code>. If left empty the generated command uses <code>~/.ssh/YOUR_PRIVATE_KEY</code> as placeholder — replace it with your actual key.</p>
                         </td>
                     </tr>
                 </table>
@@ -341,7 +341,7 @@ class LucMCP_Admin {
     public static function enqueue_status_assets(): void {
         if ( ! is_admin_bar_showing() || ! current_user_can( 'manage_options' ) ) return;
 
-        $status_url = rest_url( 'lucmcp/v1/status' );
+        $status_url = rest_url( 'wpmcp/v1/status' );
         $nonce      = wp_create_nonce( 'wp_rest' );
         ?>
         <style id="lucmcp-ab-css">

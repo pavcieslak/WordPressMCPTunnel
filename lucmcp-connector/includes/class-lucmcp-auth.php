@@ -4,12 +4,12 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 class LucMCP_Auth {
 
     /**
-     * Validate the X-LucMCP-Token header against the stored token.
+     * Validate the X-WPMCPTunnel-Token header against the stored token.
      * Returns WP_Error on failure, true on success.
      */
     public static function validate( WP_REST_Request $request ) {
         $stored = get_option( 'lucmcp_token', '' );
-        $given  = $request->get_header( 'X-LucMCP-Token' );
+        $given  = $request->get_header( 'X-WPMCPTunnel-Token' );
 
         if ( empty( $stored ) ) {
             return new WP_Error( 'lucmcp_no_token', 'No token configured.', [ 'status' => 500 ] );

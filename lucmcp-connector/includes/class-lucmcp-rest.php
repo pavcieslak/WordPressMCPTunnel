@@ -2,14 +2,14 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 /**
- * Registers /wp-json/lucmcp/v1/* endpoints.
+ * Registers /wp-json/wpmcp/v1/* endpoints.
  *
  * Claude Code registers the server with:
- *   claude mcp add-json lucwp '{"type":"http","url":"https://SITE/wp-json/lucmcp/v1/","headers":{"X-LucMCP-Token":"TOKEN"}}'
+ *   claude mcp add-json wpmcp '{"type":"http","url":"https://SITE/wp-json/wpmcp/v1/","headers":{"X-WPMCPTunnel-Token":"TOKEN"}}'
  */
 class LucMCP_REST {
 
-    const NS = 'lucmcp/v1';
+    const NS = 'wpmcp/v1';
 
     public static function register_routes(): void {
 
@@ -57,7 +57,7 @@ class LucMCP_REST {
         return self::ok( [
             'protocolVersion' => '2024-11-05',
             'capabilities'    => [ 'tools' => new stdClass() ],
-            'serverInfo'      => [ 'name' => 'lucwp', 'version' => LUCMCP_VERSION ],
+            'serverInfo'      => [ 'name' => 'wpmcp', 'version' => LUCMCP_VERSION ],
         ] );
     }
 
@@ -75,7 +75,7 @@ class LucMCP_REST {
             return self::ok( [
                 'protocolVersion' => '2024-11-05',
                 'capabilities'    => [ 'tools' => new stdClass() ],
-                'serverInfo'      => [ 'name' => 'lucwp', 'version' => LUCMCP_VERSION ],
+                'serverInfo'      => [ 'name' => 'wpmcp', 'version' => LUCMCP_VERSION ],
             ], $id );
         }
 
