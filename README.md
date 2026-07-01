@@ -1,158 +1,139 @@
-# WordPress MCP Tunnel
+# WP MCP Tunnel
 
-Connect your WordPress site to **Claude Code** as a local MCP (Model Context Protocol) server. Claude can then read, edit, search and commit files on your live server — directly from your terminal.
+## Core Concept
 
-Works via an **SSH stdio tunnel**, so it bypasses CDN/firewall restrictions and requires no inbound port forwarding.
+WP MCP Tunnel is a WordPress plugin that exposes a Model Context Protocol (MCP) server for a WordPress installation. It lets an MCP-compatible AI client (Claude Code) read, write, patch, and search files on the WordPress install, inspect site/plugin/theme state, and run Git operations against the site's repository — either over an outbound SSH stdio transport or an authenticated HTTP/REST transport.
 
----
+The plugin does not expose any endpoint that accepts unauthenticated input. All HTTP calls require a per-site bearer token; the SSH transport relies on key-based SSH auth to the host.
 
-## How it works
+## System Architecture
 
+```mermaid
+flowchart LR
+    A[Claude CLI] -->|MCP protocol| B[MCP Server]
+    B -->|stdio, outbound only| C[SSH Tunnel]
+    C -->|SSH key auth| D[WordPress Instance]
+    B -.->|alternative: HTTPS + bearer token| D
+
+    subgraph D[WordPress Instance]
+        E[mcp-stdio.php]
+        F[REST endpoint /wp-json/wpmcp/v1/]
+        G[WordPress files, DB, Git repo]
+        E --> G
+        F --> G
+    end
 ```
-Your machine (Claude Code CLI)
-    │
-    └── SSH tunnel (stdio) ──→ WordPress server
-                                    │
-                                    └── mcp-stdio.php (MCP server)
-                                            │
-                                            └── WordPress files, DB, Git
-```
 
-Claude Code speaks MCP over the SSH tunnel. Your server never needs to accept inbound connections — the tunnel is outbound from your machine.
+Two transports are supported:
 
----
+- **SSH stdio (default, recommended)** — Claude Code spawns `ssh` as a subprocess and speaks MCP over stdin/stdout to `mcp-stdio.php` on the server. No inbound port is opened on the WordPress host; the connection is entirely outbound from the client machine. Bypasses CDN/WAF interference with POST requests.
+- **HTTP/REST (fallback)** — the plugin registers `/wp-json/wpmcp/v1/*`. Every request must include a valid `X-WPMCPTunnel-Token` header. Some hosting CDNs mangle REST POST bodies from external IPs; use SSH stdio if this happens.
 
-## Quick start
+## Prerequisites & Dependencies
+
+- WordPress 6.0+
+- PHP 8.0+
+- SSH access to the WordPress host (key-based auth), for the SSH transport
+- Git installed on the host, for the Git tools only (optional)
+- [Claude Code CLI](https://github.com/anthropics/claude-code) installed on the client machine: `npm i -g @anthropic-ai/claude-code`
+
+## Installation & Setup
 
 ### 1. Install the plugin
 
-Download `lucmcp-connector.zip` from [Releases](../../releases) and upload it via **Plugins → Add New → Upload Plugin** in your WordPress admin. Activate it.
+```bash
+# Download lucmcp-connector.zip from Releases, then in WP Admin:
+# Plugins → Add New → Upload Plugin → activate
+```
 
-A secret token is auto-generated on activation.
+A secret token (48 chars, random) is generated automatically on activation and stored in `wp_options`.
 
-### 2. Configure SSH access
-
-In **Tools → LucMCP → Settings**, fill in:
-
-- **SSH Host** — your server IP or hostname
-- **SSH Port** — usually `22`, or whatever your host uses
-- **SSH User** — your shell username
-- **SSH Key** — path to your **local** private key (e.g. `~/.ssh/id_ed25519`)
-
-> **Tip:** Generate a dedicated SSH key pair and add the public key to your server's `~/.ssh/authorized_keys`. This avoids using password auth.
-
-### 3. Run the setup command
-
-The **Instructions** tab in **Tools → LucMCP** shows a ready-to-run command. Copy it and run it in your terminal — it looks like this:
+### 2. Generate a dedicated SSH key (recommended)
 
 ```bash
-claude mcp add-json lucwp-ssh '{
+ssh-keygen -t ed25519 -C "wp-mcp-tunnel" -f ~/.ssh/wp_mcp_tunnel
+```
+
+Add the resulting public key to the WordPress host's `~/.ssh/authorized_keys`.
+
+### 3. Configure SSH connection details
+
+In WP Admin → **Tools → WP MCP Tunnel → Settings**, set:
+
+| Field | Value |
+|---|---|
+| SSH Host | Your server's IP or hostname |
+| SSH Port | Usually `22`, some hosts use a custom port |
+| SSH User | Your shell username on the host |
+| SSH Key | Path to the **private** key on your **local** machine, e.g. `~/.ssh/wp_mcp_tunnel` |
+
+### 4. Register the MCP server with Claude Code
+
+The **Instructions** tab on the same settings page generates this command with your values filled in:
+
+```bash
+claude mcp add-json wpmcp-ssh '{
   "type": "stdio",
   "command": "ssh",
   "args": [
-    "-i", "~/.ssh/YOUR_KEY",
+    "-i", "~/.ssh/YOUR_PRIVATE_KEY",
     "-o", "StrictHostKeyChecking=no",
     "-p", "YOUR_PORT",
-    "YOUR_USER@YOUR_HOST",
+    "YOUR_SSH_USER@YOUR_SERVER_IP",
     "php /path/to/wp-content/plugins/lucmcp-connector/mcp-stdio.php"
   ]
 }'
 ```
 
-Verify with `claude mcp list` — you should see **lucwp-ssh** listed.
-
-That's it. Open `claude` and you're connected.
-
----
-
-## What Claude can do
-
-| Tool | Description |
-|------|-------------|
-| `lucwp_read_file` | Read any file (with optional line range) |
-| `lucwp_write_file` | Write / create a file (auto-backup as `.bak`) |
-| `lucwp_patch_file` | Surgically replace a block of text in a file |
-| `lucwp_list_dir` | List a directory |
-| `lucwp_search_files` | Search text or regex across any file type |
-| `lucwp_css_search` | Fast CSS selector/property/value search |
-| `lucwp_wp_info` | WordPress version, active theme, plugins, paths |
-| `lucwp_active_theme` | Active theme directory path |
-| `lucwp_git_status` | `git status` |
-| `lucwp_git_diff` | `git diff` (single file or all) |
-| `lucwp_git_pull` | `git pull` |
-| `lucwp_git_commit` | Stage and commit |
-| `lucwp_git_push` | Push to remote |
-| `lucwp_git_log` | Recent commits |
-| `lucwp_git_branch` | Create or switch branch |
-| `lucwp_git_init` | Initialize a git repo |
-| `lucwp_git_remote_setup` | Add or update a git remote |
-
----
-
-## Example prompts
-
-```
-Find all CSS files in the active theme that define a z-index above 100.
-
-Read wp-content/themes/mytheme/style.css lines 1–60.
-
-Change the hero background colour from #ffffff to #f8f8f6 in home.css.
-
-Show git diff, then commit with message "fix: hero background colour" and push.
-
-What WordPress plugins are active and are any outdated?
-```
-
----
-
-## Admin bar status
-
-Once installed, a dot appears in the WordPress admin bar:
-
-| Dot | Meaning |
-|-----|---------|
-| Green (pulsing) | Claude active in the last 30 seconds |
-| Amber | Claude active in the last 2 minutes |
-| Red — **MCP · Offline** | Not connected — run the setup command |
-
----
-
-## Security
-
-| Feature | Default | Notes |
-|---------|---------|-------|
-| Token authentication | Always on | 48-char random token, rotatable in admin |
-| File writes | Controlled by WP settings | Scoped to the WordPress install root |
-| Git operations | Available when configured | Requires Git on the server |
-| IP allowlist | Off | Optionally lock to your dev machine IP |
-| SSH tunnel | Outbound only | No inbound port required |
-
----
-
-## Requirements
-
-- WordPress 6.0+
-- PHP 8.0+
-- SSH access to the server (most managed hosts provide this)
-- Claude Code CLI installed locally (`npm i -g @anthropic-ai/claude-code`)
-- Git on the server (optional — for Git tools only)
-
----
-
-## HTTP endpoint (alternative)
-
-The plugin also registers a REST endpoint at `/wp-json/lucmcp/v1/` for HTTP transport. This can be used with:
+### 5. Verify
 
 ```bash
-claude mcp add-json lucwp '{
+claude mcp list
+# wpmcp-ssh should be listed
+```
+
+### Alternative: HTTP transport
+
+```bash
+claude mcp add-json wpmcp '{
   "type": "http",
-  "url": "https://yoursite.com/wp-json/lucmcp/v1",
-  "headers": { "X-LucMCP-Token": "YOUR_TOKEN" }
+  "url": "https://yoursite.com/wp-json/wpmcp/v1",
+  "headers": { "X-WPMCPTunnel-Token": "YOUR_TOKEN" }
 }'
 ```
 
-**Note:** Some hosting CDNs (including Hostinger's `hcdn`) block or mangle POST requests to the REST API from external IPs. If HTTP doesn't work, use the SSH tunnel above — it always does.
+## Available Tools
 
----
+| Tool | Description |
+|---|---|
+| `wpmcp_read_file` | Read a file, optional line range |
+| `wpmcp_write_file` | Write/create a file (auto-backup as `.bak`) |
+| `wpmcp_patch_file` | Replace a block of text in a file |
+| `wpmcp_list_dir` | List a directory |
+| `wpmcp_search_files` | Search text/regex across files |
+| `wpmcp_css_search` | Search CSS selectors/properties/values |
+| `wpmcp_wp_info` | WP version, active theme, plugins, paths |
+| `wpmcp_active_theme` | Active theme directory path |
+| `wpmcp_git_status` / `_diff` / `_pull` / `_commit` / `_push` / `_log` / `_branch` / `_init` / `_remote_setup` | Git operations against the site's repo |
 
-Made by [Lucmedia](https://lucmedia.pl)
+## Security Considerations
+
+| Control | Default | Notes |
+|---|---|---|
+| Token authentication (HTTP transport) | On | 48-char random token, rotatable in admin; required on every REST call |
+| SSH key auth (SSH transport) | N/A | Auth is delegated entirely to SSH; the plugin issues no credentials for this path |
+| File writes | Off by default | Must be explicitly enabled in Tools → WP MCP Tunnel → Settings; scoped to the WP install root |
+| IP allowlist (HTTP transport) | Off | Optional; restricts REST calls to specific source IPs |
+| Private key handling | Client-side only | The SSH private key never leaves the client machine and is never transmitted to or stored by the plugin |
+| Git push credentials | Not stored | Any Git remote token/credential is supplied per-operation by the client, not persisted by the plugin |
+
+**Operational guidance:**
+
+- Use a dedicated SSH key for this integration rather than reusing a general-purpose key, so access can be revoked independently.
+- Keep file writes disabled until needed, and disable again when not actively in use.
+- Rotate the HTTP token if it is ever exposed (e.g. committed to a repo, logged, or shared).
+- Prefer the SSH transport over HTTP where the host's network path allows it — it requires no inbound listener and no bearer token to protect.
+
+## License
+
+MIT — see [LICENSE](./LICENSE).
