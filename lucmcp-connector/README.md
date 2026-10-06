@@ -24,13 +24,15 @@ claude mcp add-json lucwp-ssh '{
   "command": "ssh",
   "args": [
     "-i", "~/.ssh/YOUR_PRIVATE_KEY",
-    "-o", "StrictHostKeyChecking=no",
+    "-o", "StrictHostKeyChecking=accept-new",
     "-p", "YOUR_PORT",
     "YOUR_USER@YOUR_HOST",
     "php /home/USER/domains/SITE/public_html/wp-content/plugins/lucmcp-connector/mcp-stdio.php"
   ]
 }'
 ```
+
+> **SSH host key:** `StrictHostKeyChecking=accept-new` trusts the server's key on the first connection and refuses to connect if it ever changes. Before registering the server, connect once manually (`ssh -p YOUR_PORT YOUR_USER@YOUR_HOST`) and compare the fingerprint with the one shown in your hosting panel, so the right key is saved to `~/.ssh/known_hosts`. Requires OpenSSH 7.6+ (included in current Windows, macOS and Linux).
 
 The command shown in the Instructions tab is pre-filled with your server settings.
 

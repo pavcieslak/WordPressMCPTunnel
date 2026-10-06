@@ -1,0 +1,2 @@
+# Build artifacts: release ZIPs are attached to GitHub Releases, not committed
+*.zip

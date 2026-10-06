@@ -57,7 +57,7 @@ class LucMCP_Admin {
         $ssh_cmd     = '';
         $ssh_ready   = $ssh_host && $ssh_user;
         if ( $ssh_ready ) {
-            $ssh_args = [ '-o', 'StrictHostKeyChecking=no' ];
+            $ssh_args = [ '-o', 'StrictHostKeyChecking=accept-new' ];
             $key_path = $ssh_key ?: '~/.ssh/YOUR_PRIVATE_KEY';
             $ssh_args[] = '-i'; $ssh_args[] = $key_path;
             if ( $ssh_port && $ssh_port !== '22' ) { $ssh_args[] = '-p'; $ssh_args[] = $ssh_port; }
