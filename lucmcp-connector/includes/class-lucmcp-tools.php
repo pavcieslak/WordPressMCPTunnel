@@ -41,6 +41,23 @@ class LucMCP_Tools {
         'wp-admin/includes/',
         'wp-admin/load-scripts.php',
         'wp-admin/load-styles.php',
+        '.user.ini',
+        'php.ini',
+        '.git/',
+    ];
+
+    // ── Secret paths — never readable or searchable ──────────────────────────
+    // Entries without "/" match the file name anywhere in the tree
+    // ("*" at the end = file name prefix). Entries ending in "/" match a
+    // directory prefix from the WP root.
+
+    private static $secret = [
+        'wp-config*',
+        '.env*',
+        '.htpasswd',
+        '.user.ini',
+        'php.ini',
+        '.git/',
     ];
 
     // ── Definitions ───────────────────────────────────────────────────────────
@@ -50,7 +67,7 @@ class LucMCP_Tools {
             // --- File ops ---
             [
                 'name'        => 'wpmcp_read_file',
-                'description' => 'Read the contents of a file on the WordPress server. Path is relative to ABSPATH (e.g. wp-content/themes/mytheme/style.css).',
+                'description' => 'Read the contents of a file on the WordPress server. Path is relative to ABSPATH (e.g. wp-content/themes/mytheme/style.css). Files that may hold secrets (wp-config*, .env*, .htpasswd, .git/) are blocked.',
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
@@ -168,6 +185,8 @@ class LucMCP_Tools {
                     'properties' => [
                         'remote' => [ 'type' => 'string', 'description' => 'Remote name (default: origin)' ],
                         'branch' => [ 'type' => 'string', 'description' => 'Branch to pull (default: current branch)' ],
+                        'pat'      => [ 'type' => 'string', 'description' => 'Optional GitHub PAT for this call only (never stored on the server)' ],
+                        'username' => [ 'type' => 'string', 'description' => 'Optional username for the PAT (default: x-access-token)' ],
                     ],
                 ],
             ],
@@ -195,6 +214,8 @@ class LucMCP_Tools {
                     'properties' => [
                         'remote' => [ 'type' => 'string', 'description' => 'Remote name (default: origin)' ],
                         'branch' => [ 'type' => 'string', 'description' => 'Branch name (default: current branch)' ],
+                        'pat'      => [ 'type' => 'string', 'description' => 'Optional GitHub PAT for this call only (never stored on the server)' ],
+                        'username' => [ 'type' => 'string', 'description' => 'Optional username for the PAT (default: x-access-token)' ],
                     ],
                 ],
             ],
@@ -234,15 +255,14 @@ class LucMCP_Tools {
             ],
             [
                 'name'        => 'wpmcp_git_remote_setup',
-                'description' => 'Add or update the git remote origin, embedding a GitHub PAT for authenticated push/pull. The PAT is stored only in the server git config, not in WordPress options.',
+                'description' => 'Add or update the git remote origin with a clean URL (no credentials). Also removes a PAT embedded by older versions. For private repos, pass `pat` to wpmcp_git_pull / wpmcp_git_push per call; it is never stored.',
                 'inputSchema' => [
                     'type'       => 'object',
                     'properties' => [
-                        'repo_url' => [ 'type' => 'string', 'description' => 'GitHub repo URL, e.g. https://github.com/org/repo.git' ],
-                        'pat'      => [ 'type' => 'string', 'description' => 'GitHub Personal Access Token (repo scope)' ],
-                        'username' => [ 'type' => 'string', 'description' => 'GitHub username' ],
+                        'repo_url' => [ 'type' => 'string', 'description' => 'Repo URL without credentials, e.g. https://github.com/org/repo.git' ],
+                        'username' => [ 'type' => 'string', 'description' => 'GitHub username (optional, shown in admin only)' ],
                     ],
-                    'required' => [ 'repo_url', 'pat', 'username' ],
+                    'required' => [ 'repo_url' ],
                 ],
             ],
             // --- WP info ---
@@ -286,53 +306,178 @@ class LucMCP_Tools {
 
     // ── Path resolution + protection ─────────────────────────────────────────
 
+    /**
+     * Collapse "." / ".." segments and unify separators, without touching
+     * the filesystem (works for paths that do not exist yet).
+     */
+    public static function normalize( string $path ): string {
+        $path  = str_replace( '\\', '/', $path );
+        $lead  = ( substr( $path, 0, 1 ) === '/' ) ? '/' : '';
+        $parts = [];
+        foreach ( explode( '/', $path ) as $seg ) {
+            if ( $seg === '' || $seg === '.' ) continue;
+            if ( $seg === '..' ) { array_pop( $parts ); continue; }
+            $parts[] = $seg;
+        }
+        return $lead . implode( '/', $parts );
+    }
+
+    /** Normalised absolute WP root, without trailing slash. */
+    public static function root(): string {
+        return self::normalize( realpath( ABSPATH ) ?: ABSPATH );
+    }
+
+    /**
+     * Resolve a path relative to the WP root and make sure it stays inside it.
+     * Symlinks are resolved for the existing part of the path, so a link that
+     * points outside the root is blocked too.
+     */
     public static function resolve( string $rel ): string {
-        $rel  = ltrim( $rel, '/\\' );
-        $root = realpath( ABSPATH );
-        $abs  = realpath( ABSPATH . $rel );
-
-        if ( $abs === false ) {
-            $abs = ABSPATH . $rel;
+        if ( strpos( $rel, "\0" ) !== false ) {
+            throw new \Exception( 'Invalid path.' );
         }
 
-        if ( strpos( str_replace( '\\', '/', $abs ), str_replace( '\\', '/', $root ) ) !== 0 ) {
-            throw new \Exception( "Path traversal blocked: $rel" );
+        $root = self::root();
+        $abs  = self::normalize( $root . '/' . ltrim( str_replace( '\\', '/', $rel ), '/' ) );
+
+        $real = realpath( $abs );
+        if ( $real !== false ) {
+            $real = self::normalize( $real );
+        } else {
+            // Path does not exist yet: resolve the nearest existing parent.
+            $parent = $abs;
+            do {
+                $parent = dirname( $parent );
+            } while ( strlen( $parent ) > 1 && realpath( $parent ) === false && $parent !== dirname( $parent ) );
+
+            $rp   = realpath( $parent );
+            $real = ( $rp === false )
+                ? $abs
+                : self::normalize( $rp ) . substr( $abs, strlen( self::normalize( $parent ) ) );
         }
 
-        return $abs;
+        if ( $real !== $root && strpos( $real, $root . '/' ) !== 0 ) {
+            throw new \Exception( "Path outside the WordPress root blocked: $rel" );
+        }
+
+        return $real;
+    }
+
+    /** Path relative to the WP root ('' for the root itself). */
+    public static function relative( string $abs ): string {
+        $root = self::root();
+        $abs  = self::normalize( $abs );
+        return $abs === $root ? '' : substr( $abs, strlen( $root ) + 1 );
+    }
+
+    /** Return the first guard in $list that matches $rel, or null. */
+    private static function match_guard( string $rel, array $list ): ?string {
+        $rel  = strtolower( ltrim( self::normalize( $rel ), '/' ) );
+        $base = basename( $rel );
+
+        foreach ( $list as $guard ) {
+            $g = strtolower( $guard );
+            if ( substr( $g, -1 ) === '/' ) {
+                if ( strpos( $rel . '/', $g ) === 0 || strpos( $rel, '/' . $g ) !== false ) return $guard;
+            } elseif ( substr( $g, -1 ) === '*' ) {
+                if ( strpos( $base, substr( $g, 0, -1 ) ) === 0 ) return $guard;
+            } elseif ( strpos( $g, '/' ) !== false ) {
+                if ( $rel === $g ) return $guard;
+            } elseif ( $base === $g ) {
+                return $guard;
+            }
+        }
+        return null;
     }
 
     private static function check_write_enabled(): void {
         if ( ! get_option( 'lucmcp_allow_write', false ) ) {
-            throw new \Exception( 'Write operations are disabled. Enable them in Tools → LucMCP → Settings.' );
+            throw new \Exception( 'Write operations are disabled. Enable them in Tools → WP MCP Tunnel → Settings.' );
         }
     }
 
-    private static function check_protected( string $rel ): void {
-        $rel = ltrim( str_replace( '\\', '/', $rel ), '/' );
-        foreach ( self::$protected as $guard ) {
-            if ( substr( $guard, -1 ) === '/' ) {
-                if ( strpos( $rel, $guard ) === 0 ) {
-                    throw new \Exception( "Write blocked: '$rel' is inside a protected path ($guard)." );
-                }
-            } else {
-                if ( $rel === $guard ) {
-                    throw new \Exception( "Write blocked: '$rel' is a protected file." );
-                }
-            }
+    /** $abs must come from resolve(). */
+    private static function check_protected( string $abs ): void {
+        $rel = self::relative( $abs );
+
+        if ( self::in_backup_dir( $abs ) ) {
+            throw new \Exception( "Write blocked: '$rel' is inside the backup directory." );
+        }
+
+        $guard = self::match_guard( $rel, self::$protected );
+        if ( $guard !== null ) {
+            throw new \Exception( "Write blocked: '$rel' is protected ($guard)." );
         }
     }
 
-    // ── Timestamped backup (keep last 5) ─────────────────────────────────────
+    /** $abs must come from resolve(). */
+    private static function check_secret( string $abs ): void {
+        $rel   = self::relative( $abs );
+        $guard = self::match_guard( $rel, self::$secret );
+        if ( $guard !== null ) {
+            throw new \Exception( "Read blocked: '$rel' may contain secrets ($guard)." );
+        }
+    }
+
+    private static function is_secret( string $abs ): bool {
+        return self::match_guard( self::relative( $abs ), self::$secret ) !== null
+            || self::in_backup_dir( $abs );
+    }
+
+    /** True for anything inside wp-content/lucmcp-backups-* (no filesystem side effects). */
+    private static function in_backup_dir( string $abs ): bool {
+        return (bool) preg_match( '#(^|/)lucmcp-backups(-[^/]*)?(/|$)#i', self::relative( $abs ) );
+    }
+
+    // ── Timestamped backup (keep last 5), stored outside public access ──────
+
+    /**
+     * Backups go one level above the WP root when possible (not web-reachable).
+     * Otherwise into wp-content/lucmcp-backups-<random>/ with deny rules.
+     */
+    public static function backup_dir(): string {
+        static $dir = null;
+        if ( $dir !== null ) return $dir;
+
+        $outside = dirname( self::root() ) . '/lucmcp-backups';
+        if ( ( @is_dir( $outside ) || @mkdir( $outside, 0750, true ) ) && @is_writable( $outside ) ) {
+            return $dir = $outside;
+        }
+
+        $key = get_option( 'lucmcp_backup_key', '' );
+        if ( ! $key ) {
+            $key = wp_generate_password( 20, false );
+            update_option( 'lucmcp_backup_key', $key, false );
+        }
+
+        $dir = self::normalize( WP_CONTENT_DIR ) . '/lucmcp-backups-' . $key;
+        if ( ! is_dir( $dir ) ) {
+            wp_mkdir_p( $dir );
+        }
+        if ( ! file_exists( "$dir/.htaccess" ) ) {
+            file_put_contents( "$dir/.htaccess",
+                "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n" );
+        }
+        if ( ! file_exists( "$dir/index.php" ) ) {
+            file_put_contents( "$dir/index.php", "<?php\n// Silence is golden.\n" );
+        }
+
+        return $dir;
+    }
 
     private static function backup( string $abs_path ): string {
         if ( ! is_file( $abs_path ) ) return '';
 
+        $dir   = self::backup_dir();
+        $name  = str_replace( '/', '__', self::relative( $abs_path ) );
         $stamp = date( 'Ymd-His' );
-        $bak   = $abs_path . '.' . $stamp . '.bak';
-        copy( $abs_path, $bak );
+        $bak   = "$dir/$name.$stamp.bak";
 
-        $baks = glob( $abs_path . '.*.bak' );
+        if ( ! @copy( $abs_path, $bak ) ) {
+            throw new \Exception( 'Backup failed — file NOT written. Check that the backup directory is writable.' );
+        }
+
+        $baks = glob( "$dir/" . addcslashes( $name, '*?[]' ) . '.*.bak' );
         if ( $baks && count( $baks ) > 5 ) {
             sort( $baks );
             foreach ( array_slice( $baks, 0, count( $baks ) - 5 ) as $old ) {
@@ -345,8 +490,24 @@ class LucMCP_Tools {
 
     // ── PHP syntax validation ─────────────────────────────────────────────────
 
+    public static function can_exec(): bool {
+        if ( ! function_exists( 'exec' ) ) return false;
+        $disabled = array_map( 'trim', explode( ',', (string) ini_get( 'disable_functions' ) ) );
+        return ! in_array( 'exec', $disabled, true );
+    }
+
     private static function validate_php( string $content, string $path ): void {
         if ( strtolower( pathinfo( $path, PATHINFO_EXTENSION ) ) !== 'php' ) return;
+
+        // Without exec(): parse in-process (catches syntax errors only).
+        if ( ! self::can_exec() ) {
+            try {
+                token_get_all( $content, TOKEN_PARSE );
+            } catch ( \ParseError $e ) {
+                throw new \Exception( "PHP syntax error — file NOT written.\n$path line {$e->getLine()}: {$e->getMessage()}" );
+            }
+            return;
+        }
 
         $tmp = tempnam( sys_get_temp_dir(), 'lucmcp_php_' );
         file_put_contents( $tmp, $content );
@@ -366,7 +527,8 @@ class LucMCP_Tools {
     // ── File ops ──────────────────────────────────────────────────────────────
 
     private static function read_file( array $args ): string {
-        $path = self::resolve( $args['path'] );
+        $path = self::resolve( $args['path'] ?? '' );
+        self::check_secret( $path );
         if ( ! is_file( $path ) ) throw new \Exception( "File not found: {$args['path']}" );
 
         $lines = file( $path, FILE_IGNORE_NEW_LINES );
@@ -386,9 +548,9 @@ class LucMCP_Tools {
 
     private static function patch_file( array $args ): string {
         self::check_write_enabled();
-        self::check_protected( $args['path'] );
 
-        $path    = self::resolve( $args['path'] );
+        $path    = self::resolve( $args['path'] ?? '' );
+        self::check_protected( $path );
         if ( ! is_file( $path ) ) throw new \Exception( "File not found: {$args['path']}" );
 
         $start   = max( 1, (int) $args['start_line'] );
@@ -431,9 +593,9 @@ class LucMCP_Tools {
 
     private static function write_file( array $args ): string {
         self::check_write_enabled();
-        self::check_protected( $args['path'] );
 
-        $path    = self::resolve( $args['path'] );
+        $path    = self::resolve( $args['path'] ?? '' );
+        self::check_protected( $path );
         $content = $args['content'] ?? '';
         $dry_run = ! empty( $args['dry_run'] );
 
@@ -460,7 +622,7 @@ class LucMCP_Tools {
 
     private static function list_dir( array $args ): string {
         $rel  = $args['path'] ?? '';
-        $base = $rel ? self::resolve( $rel ) : realpath( ABSPATH );
+        $base = self::resolve( $rel );
         if ( ! is_dir( $base ) ) throw new \Exception( "Not a directory: $rel" );
 
         $recursive = ! empty( $args['recursive'] );
@@ -500,13 +662,16 @@ class LucMCP_Tools {
         $is_regex = ! empty( $args['is_regex'] );
         $max      = (int) ( $args['max_files'] ?? 50 );
 
-        $base = $rel ? self::resolve( $rel ) : realpath( ABSPATH );
+        $base = self::resolve( $rel );
         if ( ! is_dir( $base ) ) throw new \Exception( "Not a directory: $rel" );
 
         $files = [];
         self::collect_files( $base, $files, $ext );
 
-        $pattern = $is_regex ? '/' . $query . '/i' : null;
+        $pattern = $is_regex ? '~' . str_replace( '~', '\~', $query ) . '~i' : null;
+        if ( $pattern !== null && @preg_match( $pattern, '' ) === false ) {
+            throw new \Exception( "Invalid regex: $query" );
+        }
         $results = [];
 
         foreach ( $files as $file ) {
@@ -529,7 +694,7 @@ class LucMCP_Tools {
 
         $out = [];
         foreach ( $results as $file => $hits ) {
-            $relpath = str_replace( realpath( ABSPATH ) . DIRECTORY_SEPARATOR, '/', $file );
+            $relpath = '/' . self::relative( $file );
             $out[]   = "\n── $relpath ──";
             foreach ( array_slice( $hits, 0, 10 ) as $h ) {
                 $out[] = "  $h";
@@ -549,9 +714,13 @@ class LucMCP_Tools {
                 new RecursiveCallbackFilterIterator(
                     new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ),
                     function ( $c, $k, $it ) use ( $skip, $ext ) {
-                        if ( $it->hasChildren() ) return ! in_array( $c->getFilename(), $skip, true );
+                        if ( $it->hasChildren() ) {
+                            return ! in_array( $c->getFilename(), $skip, true )
+                                && stripos( $c->getFilename(), 'lucmcp-backups' ) !== 0;
+                        }
                         if ( ! $c->isFile() ) return false;
                         if ( preg_match( '/\.\d{8}-\d{6}\.bak$/', $c->getFilename() ) ) return false;
+                        if ( self::is_secret( $c->getPathname() ) ) return false;
                         if ( $ext && strtolower( $c->getExtension() ) !== strtolower( $ext ) ) return false;
                         return $c->getSize() < 3 * 1024 * 1024;
                     }
