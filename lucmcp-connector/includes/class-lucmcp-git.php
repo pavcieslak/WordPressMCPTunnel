@@ -20,8 +20,8 @@ class LucMCP_Git {
         if ( ! get_option( 'lucmcp_allow_git', false ) ) {
             throw new \Exception( 'Git operations are disabled. Enable them in Tools → WP MCP Tunnel → Settings.' );
         }
-        if ( ! LucMCP_Tools::can_exec() ) {
-            throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider. File read/write tools still work normally.' );
+        if ( ! LucMCP_Shell::available() ) {
+            throw new \Exception( 'Git tools are unavailable: the hosting provider disables shell commands. File tools still work normally.' );
         }
     }
 
@@ -74,17 +74,11 @@ class LucMCP_Git {
     private static function run( string $cmd, string $cwd = '', string $pre = '' ): array {
         self::guard();
 
-        $cwd    = $cwd ?: LucMCP_Tools::root();
-        $git    = self::git_bin();
-        $output = [];
-        $code   = 0;
-
-        $prev = getcwd();
-        chdir( $cwd );
-        exec( "$git $pre$cmd 2>&1", $output, $code );
-        chdir( $prev );
-
-        return [ 'output' => implode( "\n", $output ), 'code' => $code ];
+        $r = LucMCP_Shell::run( self::git_bin() . " $pre$cmd", $cwd ?: LucMCP_Tools::root(), 60 );
+        if ( $r['timed_out'] ) {
+            throw new \Exception( 'Git command timed out after 60 s.' );
+        }
+        return [ 'output' => $r['output'], 'code' => $r['code'] ];
     }
 
     /** Optional repo path argument → absolute cwd inside the WP root. */
@@ -218,7 +212,7 @@ class LucMCP_Git {
 
         update_option( 'lucmcp_github_repo', $repo_url, false );
         if ( ! empty( $args['username'] ) ) {
-            update_option( 'lucmcp_github_user', sanitize_text_field( $args['username'] ), false );
+            update_option( 'lucmcp_github_user', preg_replace( '/[^A-Za-z0-9._-]/', '', (string) $args['username'] ), false );
         }
 
         LucMCP_Auth::log( 'GIT_REMOTE_SETUP', [ 'repo' => $repo_url ] );

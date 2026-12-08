@@ -27,7 +27,9 @@
 
 ---
 
-## Stage 1: Fast and safe core
+## Stage 1: Fast and safe core ✅ (1.4.0)
+
+Measured on a shared host: server time per file call ~35 ms (light) vs ~150 ms (REST); whole-site search 30 ms; broken PHP edits roll back automatically.
 
 **Speed**
 
@@ -55,7 +57,9 @@
 
 ---
 
-## Stage 2: WordPress administration
+## Stage 2: WordPress administration ✅ (1.5.0)
+
+Done: site health, debug log, cron, admins, core integrity, plugin/theme updates with rollback, plugin toggle, read-only SQL, options, safe search & replace with undo, new dashboard. Still open: known-vulnerability check (needs an external database such as WPScan) and media tools.
 
 | Area | Tools |
 |---|---|

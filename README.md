@@ -94,29 +94,46 @@ claude mcp list
 # wpmcp-ssh should be listed
 ```
 
-### Alternative: HTTP transport
+### Alternative: HTTP transport (light endpoint, recommended without SSH)
 
 ```bash
 claude mcp add-json wpmcp '{
   "type": "http",
-  "url": "https://yoursite.com/wp-json/wpmcp/v1/mcp",
+  "url": "https://yoursite.com/wp-content/plugins/lucmcp-connector/mcp-http.php",
   "headers": { "X-WPMCPTunnel-Token": "YOUR_TOKEN" }
 }'
 ```
+
+The light endpoint runs file tools with WordPress in `SHORTINIT` mode (options and database only, no plugins or theme). On a typical host the server time per call drops from ~150 ms to ~35 ms. If your host blocks direct requests to plugin files, use the REST fallback: `https://yoursite.com/wp-json/wpmcp/v1/mcp`.
 
 ## Available Tools
 
 | Tool | Description |
 |---|---|
-| `wpmcp_read_file` | Read a file, optional line range |
-| `wpmcp_write_file` | Write/create a file (timestamped backup stored outside the public web root) |
-| `wpmcp_patch_file` | Replace a block of text in a file |
-| `wpmcp_list_dir` | List a directory |
-| `wpmcp_search_files` | Search text/regex across files |
+| `wpmcp_read_file` | Read a file with line numbers; header shows sha1 and total lines; long files are paged |
+| `wpmcp_search_replace` | **Preferred edit.** Replace an exact, unique text block; returns a diff |
+| `wpmcp_patch_file` | Replace a line range; returns a diff |
+| `wpmcp_write_file` | Create or overwrite a file; returns a diff |
+| `wpmcp_list_backups` / `wpmcp_restore_backup` | List and restore backups of a file |
+| `wpmcp_batch` | Up to 20 tool calls in one request |
+| `wpmcp_list_dir` | List a directory (max 500 entries) |
+| `wpmcp_search_files` | Search text/regex; active theme by default, `"/"` for the whole site; uses `grep` when available |
 | `wpmcp_css_search` | Search CSS selectors/properties/values |
-| `wpmcp_wp_info` | WP version, active theme, plugins, paths |
-| `wpmcp_active_theme` | Active theme directory path |
+| `wpmcp_cache_flush` | Clear OPcache, LiteSpeed Cache, Elementor CSS, object cache |
+| `wpmcp_site_health` | One-call check: issues, versions, pending updates, debug.log errors, cron, database and autoload size, disk |
+| `wpmcp_debug_log` | Tail of debug.log / PHP error log, filter by level or text |
+| `wpmcp_cron_list` | WP-Cron events, overdue ones flagged |
+| `wpmcp_admins` / `wpmcp_core_verify` | Administrator accounts; core files vs official checksums (modified, missing, unknown PHP) |
+| `wpmcp_extensions_list` / `_update` | Plugins and themes with updates; update with a backup copy and automatic rollback if the site breaks |
+| `wpmcp_plugin_toggle` | Activate / deactivate, reverted if the site breaks |
+| `wpmcp_db_query` | Read-only SQL in a READ ONLY transaction; secrets redacted |
+| `wpmcp_option_get` / `wpmcp_option_set` | Read / write options; secrets redacted; undo file on write |
+| `wpmcp_db_search_replace` / `wpmcp_db_undo` | Serialized- and JSON-safe search & replace (dry run by default) with undo |
+| `wpmcp_wp_info` | WP version, active theme, plugins, shell and write status |
+| `wpmcp_active_theme` | Active theme folder |
 | `wpmcp_git_status` / `_diff` / `_pull` / `_commit` / `_push` / `_log` / `_branch` / `_init` / `_remote_setup` | Git operations against the site's repo |
+
+Every write: protected-path check → optional `expected_sha1` conflict check → PHP syntax check → backup outside the web root → atomic write → OPcache invalidation → for PHP files, a request to the home page with automatic rollback on a fatal error.
 
 ## Security Considerations
 
@@ -137,6 +154,23 @@ claude mcp add-json wpmcp '{
 - Prefer the SSH transport over HTTP where the host's network path allows it — it requires no inbound listener and no bearer token to protect.
 
 ## Changelog
+
+### 1.5.0
+- **Administration:** site health, debug log, cron, administrators, core integrity check, plugin/theme list, update (backup copy + automatic rollback), activate/deactivate (reverted if the site breaks).
+- **Database:** read-only SQL in a READ ONLY transaction, options get/set, serialized- and JSON-safe search & replace (Elementor data included) with dry run and undo files. Secrets (API keys, tokens, licences, password hashes) are redacted in every result.
+- **Dashboard:** new Tools → WP MCP screen: status, access switches, site health, backups with one-click restore, activity log, connect commands with copy buttons (token masked), settings.
+- **Fast lane:** a small must-use plugin answers MCP calls on the normal REST URL before other plugins load, also behind CDNs that block direct plugin files (WooCommerce site: 736 ms → 100 ms).
+
+### 1.4.0
+- **Speed:** light HTTP endpoint `mcp-http.php` (WordPress in `SHORTINIT` mode for file tools, ~4x less server time than REST). Classes load on first use only, so public page views load nothing.
+- **Speed:** `grep` search stops as soon as it has enough results (whole-site search: 8 s → 30 ms on a test host). Works where `exec()` is disabled but `proc_open()` is allowed.
+- **Speed:** `wpmcp_batch` runs up to 20 calls in one request. Responses are capped and paged; edits return a diff instead of the whole file.
+- **Safety:** `wpmcp_search_replace`, `expected_sha1` conflict check, atomic writes, `wpmcp_list_backups` / `wpmcp_restore_backup`.
+- **Safety:** after a PHP write the home page is requested; on a fatal error the change is rolled back automatically. Over SSH the web server's OPcache is invalidated through the light endpoint first.
+- **Admin:** `wpmcp_cache_flush` (OPcache, LiteSpeed, Elementor CSS, object cache).
+- **MCP:** protocol negotiation up to 2025-06-18, `ping`, server instructions, tool annotations (`readOnlyHint`, `destructiveHint`).
+- **Performance:** admin bar status polls every 30 s and only in a visible tab; the activity log is no longer autoloaded and read calls are not logged.
+- Tests: `php tests/sandbox-test.php` (41 checks, including a real HTTP health check and rollback).
 
 ### 1.3.0
 - **Fix:** HTTP transport works again. The MCP endpoint moved to `/wp-json/wpmcp/v1/mcp` (WordPress strips the trailing slash, so `/wpmcp/v1/` was unreachable). Update the URL in your Claude Code config.

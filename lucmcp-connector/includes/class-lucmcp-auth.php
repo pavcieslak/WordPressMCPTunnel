@@ -8,30 +8,35 @@ class LucMCP_Auth {
      * Returns WP_Error on failure, true on success.
      */
     public static function validate( WP_REST_Request $request ) {
-        $stored = get_option( 'lucmcp_token', '' );
-        $given  = $request->get_header( 'X-WPMCPTunnel-Token' );
+        $err = self::check( (string) $request->get_header( 'X-WPMCPTunnel-Token' ) );
+        return $err === null ? true : new WP_Error( 'lucmcp_auth', $err[1], [ 'status' => $err[0] ] );
+    }
 
-        if ( empty( $stored ) ) {
-            return new WP_Error( 'lucmcp_no_token', 'No token configured.', [ 'status' => 500 ] );
+    /**
+     * Transport-independent check (works in light mode).
+     *
+     * @return array{0:int,1:string}|null [HTTP status, message] on failure, null when OK.
+     */
+    public static function check( string $given ): ?array {
+        $stored = (string) get_option( 'lucmcp_token', '' );
+        if ( $stored === '' ) {
+            return [ 500, 'No token configured.' ];
         }
 
-        if ( ! hash_equals( $stored, (string) $given ) ) {
+        if ( ! hash_equals( $stored, $given ) ) {
             self::log( 'AUTH_FAIL', [ 'ip' => $_SERVER['REMOTE_ADDR'] ?? '' ] );
-            return new WP_Error( 'lucmcp_unauthorized', 'Invalid or missing token.', [ 'status' => 401 ] );
+            return [ 401, 'Invalid or missing token.' ];
         }
 
-        // Check allowed IP list (optional)
-        $allowed_ips = get_option( 'lucmcp_allowed_ips', '' );
-        if ( $allowed_ips ) {
-            $ips = array_map( 'trim', explode( "\n", $allowed_ips ) );
-            $ips = array_filter( $ips );
+        $allowed_ips = (string) get_option( 'lucmcp_allowed_ips', '' );
+        if ( $allowed_ips !== '' ) {
+            $ips    = array_filter( array_map( 'trim', explode( "\n", $allowed_ips ) ) );
             $remote = $_SERVER['REMOTE_ADDR'] ?? '';
             if ( $ips && ! in_array( $remote, $ips, true ) ) {
-                return new WP_Error( 'lucmcp_ip_blocked', 'IP not allowed.', [ 'status' => 403 ] );
+                return [ 403, 'IP not allowed.' ];
             }
         }
-
-        return true;
+        return null;
     }
 
     public static function log( string $event, array $ctx = [] ): void {
@@ -45,6 +50,7 @@ class LucMCP_Auth {
         if ( count( $log ) > 200 ) {
             $log = array_slice( $log, -200 );
         }
-        update_option( 'lucmcp_log', $log );
+        // Not autoloaded: the log must not be read on every page view.
+        update_option( 'lucmcp_log', $log, false );
     }
 }

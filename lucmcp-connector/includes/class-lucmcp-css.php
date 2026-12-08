@@ -12,8 +12,9 @@ class LucMCP_CSS {
             $dirs[] = ABSPATH . 'wp-admin';
         }
         if ( in_array( $scope, [ 'theme', 'both' ], true ) ) {
-            $dirs[] = get_theme_root();
-            $dirs[] = WP_PLUGIN_DIR;
+            // Light-mode safe: theme/plugin APIs are not loaded under SHORTINIT.
+            $dirs[] = function_exists( 'get_theme_root' ) ? get_theme_root() : WP_CONTENT_DIR . '/themes';
+            $dirs[] = defined( 'WP_PLUGIN_DIR' ) ? WP_PLUGIN_DIR : WP_CONTENT_DIR . '/plugins';
         }
         $dirs = array_unique( array_filter( $dirs, 'is_dir' ) );
 
