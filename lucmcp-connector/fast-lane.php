@@ -18,7 +18,14 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 
     $uri   = (string) ( $_SERVER['REQUEST_URI'] ?? '' );
     $route = (string) ( $_GET['rest_route'] ?? '' );
-    if ( ! preg_match( '#/wp-json/wpmcp/v1/mcp/?(\?|$)#', $uri ) && rtrim( $route, '/' ) !== '/wpmcp/v1/mcp' ) return;
+
+    // /wpmcp/v1/mcp (token header) or /wpmcp/v1/mcp/k/<read-only key> (key in URL).
+    $ro_key = null;
+    if ( preg_match( '#/wp-json/wpmcp/v1/mcp/k/([A-Za-z0-9]{32,64})/?(\?|$)#', $uri, $m ) || preg_match( '#^/wpmcp/v1/mcp/k/([A-Za-z0-9]{32,64})/?$#', $route, $m ) ) {
+        $ro_key = $m[1];
+    } elseif ( ! preg_match( '#/wp-json/wpmcp/v1/mcp/?(\?|$)#', $uri ) && rtrim( $route, '/' ) !== '/wpmcp/v1/mcp' ) {
+        return;
+    }
 
     $dir         = __DIR__;
     $plugin_file = basename( $dir ) . '/lucmcp-connector.php';
@@ -54,12 +61,14 @@ if ( ! defined( 'ABSPATH' ) ) exit;
     };
 
     if ( ( $msg['method'] ?? '' ) !== 'initialize' ) {
-        $err = LucMCP_Auth::check( (string) ( $_SERVER['HTTP_X_WPMCPTUNNEL_TOKEN'] ?? '' ) );
+        $err = $ro_key !== null
+            ? LucMCP_Auth::check_readonly_key( $ro_key )
+            : LucMCP_Auth::check( (string) ( $_SERVER['HTTP_X_WPMCPTUNNEL_TOKEN'] ?? '' ) );
         if ( $err !== null ) {
             $send( $err[0], LucMCP_Server::error( $msg['id'] ?? null, -32001, $err[1] ) );
         }
     }
 
-    [ $status, $body ] = LucMCP_Server::handle( $msg, 'rest-fast' );
+    [ $status, $body ] = LucMCP_Server::handle( $msg, $ro_key !== null ? 'readonly-key' : 'rest-fast', $ro_key !== null );
     $send( $status, $body );
 } )();

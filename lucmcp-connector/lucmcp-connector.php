@@ -3,7 +3,7 @@
  * Plugin Name:       WP MCP Tunnel
  * Plugin URI:        https://github.com/pavcieslak/WordPressMCPTunnel
  * Description:       Fast, safe MCP access for Claude Code: read, search and edit theme/plugin files, roll back changes, run Git. Light HTTP endpoint, REST and SSH transports.
- * Version:           1.5.0
+ * Version:           1.5.1
  * Requires at least: 6.0
  * Requires PHP:      8.0
  * Author:            Lucmedia
@@ -13,7 +13,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) exit;
 
-if ( ! defined( 'LUCMCP_VERSION' ) ) define( 'LUCMCP_VERSION', '1.5.0' );
+if ( ! defined( 'LUCMCP_VERSION' ) ) define( 'LUCMCP_VERSION', '1.5.1' );
 if ( ! defined( 'LUCMCP_DIR' ) )     define( 'LUCMCP_DIR', plugin_dir_path( __FILE__ ) );
 
 // Classes load on first use only: public page views load nothing.

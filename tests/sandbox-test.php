@@ -56,6 +56,7 @@ $GLOBALS['opts'] = [
 ];
 function get_option( $k, $d = false ) { return $GLOBALS['opts'][ $k ] ?? $d; }
 function update_option( $k, $v, $a = null ) { $GLOBALS['opts'][ $k ] = $v; return true; }
+function delete_option( $k ) { unset( $GLOBALS["opts"][ $k ] ); return true; }
 function wp_mkdir_p( $d ) { return is_dir( $d ) || @mkdir( $d, 0777, true ); }
 function current_time( $x ) { return date( 'Y-m-d H:i:s' ); }
 // WordPress ships its own mb_substr() fallback (compat.php); mirror that here.
@@ -180,6 +181,23 @@ t( 'notification returns 202',          fn() => (string) LucMCP_Server::handle( 
 t( 'tools/list has annotations',        fn() => json_encode( LucMCP_Server::handle( [ 'jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list' ], 't' )[1] ), true, 'readOnlyHint' );
 t( 'token check rejects bad token',     fn() => LucMCP_Auth::check( 'wrong' ) === null ? 'accepted' : throw new Exception( 'rejected' ), false, 'rejected' );
 t( 'token check accepts good token',    fn() => LucMCP_Auth::check( 'secret-token' ) === null ? 'accepted' : throw new Exception( 'rejected' ), true, 'accepted' );
+
+echo "── read-only key\n";
+$ro_list = fn() => array_column( LucMCP_Server::handle( [ 'jsonrpc' => '2.0', 'id' => 9, 'method' => 'tools/list' ], 't', true )[1]['result']['tools'], 'name' );
+t( 'read-only list hides write tools',  fn() => ( $n = $ro_list() ) && ! array_intersect( $n, [ 'wpmcp_write_file', 'wpmcp_search_replace', 'wpmcp_batch', 'wpmcp_db_query', 'wpmcp_admins', 'wpmcp_option_set' ] ) && in_array( 'wpmcp_read_file', $n, true ) ? count( $n ) . ' tools' : throw new Exception( implode( ',', $n ) ), true );
+t( 'read-only call to write refused',   fn() => json_encode( LucMCP_Server::handle( [ 'jsonrpc' => '2.0', 'id' => 10, 'method' => 'tools/call', 'params' => [ 'name' => 'wpmcp_write_file', 'arguments' => [ 'path' => 'x.txt', 'content' => 'x' ] ] ], 't', true )[1] ), true, 'not available with a read-only key' );
+t( 'read-only call to SQL refused',     fn() => json_encode( LucMCP_Server::handle( [ 'jsonrpc' => '2.0', 'id' => 11, 'method' => 'tools/call', 'params' => [ 'name' => 'wpmcp_db_query', 'arguments' => [ 'sql' => 'SELECT 1' ] ] ], 't', true )[1] ), true, 'not available with a read-only key' );
+t( 'read-only read works',              fn() => json_encode( LucMCP_Server::handle( [ 'jsonrpc' => '2.0', 'id' => 12, 'method' => 'tools/call', 'params' => [ 'name' => 'wpmcp_read_file', 'arguments' => [ 'path' => $css ] ] ], 't', true )[1] ), true, 'sha1' );
+t( 'opcache method hidden read-only',   fn() => json_encode( LucMCP_Server::handle( [ 'jsonrpc' => '2.0', 'id' => 13, 'method' => 'wpmcp/opcache_invalidate', 'params' => [ 'paths' => [] ] ], 't', true )[1] ), true, 'Unknown method' );
+t( 'key: stored as hash, checks',       function () {
+    $k = LucMCP_Auth::new_readonly_key();
+    if ( get_option( 'lucmcp_readonly_key_hash' ) === $k ) throw new Exception( 'stored plain' );
+    if ( LucMCP_Auth::check_readonly_key( $k ) !== null ) throw new Exception( 'valid key rejected' );
+    if ( LucMCP_Auth::check_readonly_key( strrev( $k ) ) === null ) throw new Exception( 'wrong key accepted' );
+    LucMCP_Auth::revoke_readonly_key();
+    if ( LucMCP_Auth::check_readonly_key( $k ) === null ) throw new Exception( 'revoked key accepted' );
+    return 'ok';
+}, true, 'ok' );
 
 echo "── database\n";
 t( 'UPDATE refused',                    fn() => $d( 'wpmcp_db_query', [ 'sql' => 'UPDATE wp_options SET option_value = 1' ] ), false, 'Only SELECT' );

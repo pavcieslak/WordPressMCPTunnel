@@ -155,6 +155,9 @@ Every write: protected-path check → optional `expected_sha1` conflict check �
 
 ## Changelog
 
+### 1.5.1
+- **Read-only URL key** for apps that cannot send a token header, such as ChatGPT connectors: `/wp-json/wpmcp/v1/mcp/k/<key>` with *No authentication* in the client. Only read tools are listed and callable (files, site health, plugins, cron, error log, options with secrets redacted). No SQL and no user list, so customers' personal data cannot reach a third-party AI. Only a SHA-256 hash of the key is stored; the URL is shown once. Create, replace or revoke it in Tools → WP MCP → Connect.
+
 ### 1.5.0
 - **Administration:** site health, debug log, cron, administrators, core integrity check, plugin/theme list, update (backup copy + automatic rollback), activate/deactivate (reverted if the site breaks).
 - **Database:** read-only SQL in a READ ONLY transaction, options get/set, serialized- and JSON-safe search & replace (Elementor data included) with dry run and undo files. Secrets (API keys, tokens, licences, password hashes) are redacted in every result.

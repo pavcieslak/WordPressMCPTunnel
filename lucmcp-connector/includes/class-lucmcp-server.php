@@ -18,7 +18,23 @@ class LucMCP_Server {
         'wpmcp_extensions_list', 'wpmcp_db_query', 'wpmcp_option_get',
     ];
 
-    const INSTRUCTIONS = 'WordPress file and site tools. Paths are relative to the WordPress root. '
+    /**
+     * Tools available through a read-only URL key (e.g. ChatGPT connectors).
+     * No SQL and no admin list: those could send customers' personal data
+     * to a third-party AI service.
+     */
+    const READONLY_KEY_TOOLS = [
+        'wpmcp_read_file', 'wpmcp_list_dir', 'wpmcp_search_files', 'wpmcp_css_search',
+        'wpmcp_wp_info', 'wpmcp_active_theme',
+        'wpmcp_site_health', 'wpmcp_debug_log', 'wpmcp_cron_list', 'wpmcp_core_verify',
+        'wpmcp_extensions_list', 'wpmcp_option_get',
+    ];
+
+    const INSTRUCTIONS_READONLY = 'Read-only WordPress site tools (files, site health, plugins, cron, error log). '
+        . 'Paths are relative to the WordPress root. wpmcp_search_files searches the active theme by default; pass path "/" for the whole site. '
+        . 'Nothing can be changed through this connection.';
+
+    const INSTRUCTIONS ='WordPress file and site tools. Paths are relative to the WordPress root. '
         . 'Workflow: wpmcp_read_file (note the sha1) → wpmcp_search_replace with expected_sha1 → check the returned diff. '
         . 'Use wpmcp_batch to read or edit several files in one call. '
         . 'PHP edits are syntax-checked, backed up and rolled back automatically if the site breaks; wpmcp_restore_backup undoes any edit. '
@@ -29,7 +45,7 @@ class LucMCP_Server {
      * @param string $via Transport name for the log.
      * @return array{0:int,1:?array} HTTP status and response body (null = no body).
      */
-    public static function handle( $msg, string $via ): array {
+    public static function handle( $msg, string $via, bool $readonly = false ): array {
         if ( ! is_array( $msg ) || isset( $msg[0] ) ) {
             return [ 400, self::error( null, -32600, 'Invalid request: send one JSON-RPC object.' ) ];
         }
@@ -51,7 +67,7 @@ class LucMCP_Server {
                     'protocolVersion' => in_array( $asked, self::PROTOCOLS, true ) ? $asked : self::PROTOCOLS[0],
                     'capabilities'    => [ 'tools' => [ 'listChanged' => false ] ],
                     'serverInfo'      => [ 'name' => 'wp-mcp-tunnel', 'version' => LUCMCP_VERSION ],
-                    'instructions'    => self::INSTRUCTIONS,
+                    'instructions'    => $readonly ? self::INSTRUCTIONS_READONLY : self::INSTRUCTIONS,
                 ] ) ];
 
             case 'ping':
@@ -59,6 +75,7 @@ class LucMCP_Server {
 
             // Internal: lets the SSH transport clear the web server's OPcache.
             case 'wpmcp/opcache_invalidate':
+                if ( $readonly ) return [ 200, self::error( $id, -32601, "Unknown method: $method" ) ];
                 try {
                     return [ 200, self::result( $id, LucMCP_Edit::invalidate( (array) ( $msg['params']['paths'] ?? [] ) ) ) ];
                 } catch ( \Throwable $e ) {
@@ -67,10 +84,14 @@ class LucMCP_Server {
 
             case 'tools/list':
                 self::touch();
-                return [ 200, self::result( $id, [ 'tools' => LucMCP_Tools::definitions() ] ) ];
+                $tools = LucMCP_Tools::definitions();
+                if ( $readonly ) {
+                    $tools = array_values( array_filter( $tools, fn( $t ) => in_array( $t['name'], self::READONLY_KEY_TOOLS, true ) ) );
+                }
+                return [ 200, self::result( $id, [ 'tools' => $tools ] ) ];
 
             case 'tools/call':
-                return [ 200, self::result( $id, self::call( $msg['params'] ?? [], $via ) ) ];
+                return [ 200, self::result( $id, self::call( $msg['params'] ?? [], $via, $readonly ) ) ];
 
             default:
                 return [ 200, self::error( $id, -32601, "Unknown method: $method" ) ];
@@ -78,7 +99,7 @@ class LucMCP_Server {
     }
 
     /** Run one tool call and wrap the result as MCP content. */
-    public static function call( $params, string $via ): array {
+    public static function call( $params, string $via, bool $readonly = false ): array {
         $name = (string) ( $params['name'] ?? '' );
         $args = is_array( $params['arguments'] ?? null ) ? $params['arguments'] : [];
 
@@ -86,6 +107,9 @@ class LucMCP_Server {
         $t0 = microtime( true );
 
         try {
+            if ( $readonly && ! in_array( $name, self::READONLY_KEY_TOOLS, true ) ) {
+                throw new \Exception( "$name is not available with a read-only key." );
+            }
             $result = LucMCP_Tools::dispatch( $name, $args );
             $text   = is_string( $result ) ? $result : json_encode( $result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
             $error  = false;

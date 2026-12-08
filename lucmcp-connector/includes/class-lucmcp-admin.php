@@ -239,6 +239,8 @@ class LucMCP_Admin {
             ?>
         </div>
         <p class="wpmcp-muted">Run the command in a terminal, then check with <code>claude mcp list</code>.</p>
+
+        <?php self::readonly_card(); ?>
         <?php
     }
 
@@ -381,6 +383,45 @@ class LucMCP_Admin {
 
     // ── Pieces ────────────────────────────────────────────────────────────────
 
+    /** Read-only URL key for ChatGPT and other clients without custom headers. */
+    private static function readonly_card(): void {
+        $created = (int) get_option( 'lucmcp_readonly_key_created', 0 );
+        $active  = get_option( 'lucmcp_readonly_key_hash', '' ) !== '';
+        $flash   = get_transient( 'lucmcp_ro_flash_' . get_current_user_id() );
+        if ( $flash ) delete_transient( 'lucmcp_ro_flash_' . get_current_user_id() );
+        $base    = get_rest_url( null, 'wpmcp/v1/mcp/k/' );
+        ?>
+        <section class="wpmcp-card" aria-labelledby="wpmcp-ro-h">
+            <h2 id="wpmcp-ro-h">ChatGPT &amp; other apps <span class="wpmcp-tag">Read-only key</span></h2>
+            <p class="wpmcp-muted">For apps that cannot send a token header, such as ChatGPT connectors (Developer mode → Create connector → Authentication: <em>No authentication</em>). The key is part of the URL and allows only reading: files, site health, plugins, cron, error log. No changes, no SQL and no user data.</p>
+
+            <?php if ( $flash ) : ?>
+                <div class="notice notice-warning inline"><p><strong>Copy this URL now.</strong> It is shown only once; only a hash of the key is stored.</p></div>
+                <div class="wpmcp-code">
+                    <pre tabindex="0"><code><?php echo esc_html( $base . $flash ); ?></code></pre>
+                    <span id="wpmcp-ro-url" hidden><?php echo esc_html( $base . $flash ); ?></span>
+                    <?php self::copy_button( 'wpmcp-ro-url', 'Copy read-only URL' ); ?>
+                </div>
+            <?php elseif ( $active ) : ?>
+                <p><strong>Active</strong> since <?php echo esc_html( human_time_diff( $created ) ); ?> ago. URL: <code><?php echo esc_html( $base ); ?>••••••</code></p>
+            <?php else : ?>
+                <p>No read-only key.</p>
+            <?php endif; ?>
+
+            <form method="post" class="wpmcp-inline">
+                <?php wp_nonce_field( 'lucmcp_action' ); ?>
+                <button type="submit" name="lucmcp_action" value="ro_new" class="button button-primary"
+                    <?php if ( $active ) : ?>onclick="return confirm('Create a new key? The current URL stops working.');"<?php endif; ?>>
+                    <?php echo $active ? 'Replace key' : 'Create read-only key'; ?>
+                </button>
+                <?php if ( $active ) : ?>
+                    <button type="submit" name="lucmcp_action" value="ro_revoke" class="button button-link-delete" onclick="return confirm('Revoke the read-only key? Connected apps lose access immediately.');">Revoke</button>
+                <?php endif; ?>
+            </form>
+        </section>
+        <?php
+    }
+
     private static function method_card( string $id, string $title, string $tag, string $desc, string $cmd ): void {
         ?>
         <section class="wpmcp-card" aria-labelledby="<?php echo esc_attr( $id ); ?>-h">
@@ -459,6 +500,17 @@ class LucMCP_Admin {
             case 'refresh_health':
                 delete_transient( 'lucmcp_health' );
                 return [ 'success', 'Site health refreshed.' ];
+
+            case 'ro_new':
+                // Shown once on the next render, then deleted.
+                set_transient( 'lucmcp_ro_flash_' . get_current_user_id(), LucMCP_Auth::new_readonly_key(), 10 * MINUTE_IN_SECONDS );
+                LucMCP_Auth::log( 'READONLY_KEY_CREATED', [ 'user' => wp_get_current_user()->user_login ] );
+                return [ 'success', 'Read-only key created. Copy the URL below now.' ];
+
+            case 'ro_revoke':
+                LucMCP_Auth::revoke_readonly_key();
+                LucMCP_Auth::log( 'READONLY_KEY_REVOKED', [ 'user' => wp_get_current_user()->user_login ] );
+                return [ 'success', 'Read-only key revoked.' ];
 
             case 'restore':
                 try {
