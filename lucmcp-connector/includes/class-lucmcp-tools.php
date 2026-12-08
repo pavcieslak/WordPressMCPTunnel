@@ -2,36 +2,20 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 /**
- * All MCP tool definitions + dispatcher.
+ * Tool definitions, dispatcher, path guards and read-only file tools.
  *
- * FILE OPS
- *   wpmcp_read_file        – read a file (with optional line range)
- *   wpmcp_patch_file       – replace a specific line range (surgical, safe)
- *   wpmcp_write_file       – full file write (timestamped backup, protected paths, PHP validation)
- *   wpmcp_list_dir         – list directory contents
- *   wpmcp_search_files     – search file contents (text/regex, by extension)
+ * Light vs full tools
+ *   Light tools work with WordPress loaded in SHORTINIT mode (options and
+ *   $wpdb only, ~50 ms). Full tools need the whole WordPress (plugins, theme,
+ *   HTTP API). Entry points use needs_full_wp() to load only what is needed.
  *
- * CSS
- *   wpmcp_css_search       – fast CSS selector/property/regex search
- *
- * GIT
- *   wpmcp_git_status       – git status
- *   wpmcp_git_diff         – git diff (optionally a specific file)
- *   wpmcp_git_pull         – git pull (fetch latest before working)
- *   wpmcp_git_commit       – stage + commit (message required)
- *   wpmcp_git_push         – git push
- *   wpmcp_git_log          – recent commits
- *   wpmcp_git_branch       – create / switch branch
- *   wpmcp_git_init         – initialise repo + configure remote
- *   wpmcp_git_remote_setup – add/update remote origin with PAT auth
- *
- * WP INFO
- *   wpmcp_wp_info          – active theme, plugins, WP version, site URL
- *   wpmcp_active_theme     – active theme root path
+ * Writes live in LucMCP_Edit, git in LucMCP_Git, cache in LucMCP_Cache.
  */
 class LucMCP_Tools {
 
     // ── Protected paths — never writable ─────────────────────────────────────
+    // Entries without "/" match the file name anywhere ("*" = name prefix).
+    // Entries ending in "/" match a directory prefix from the WP root.
 
     private static $protected = [
         'wp-config.php',
@@ -47,9 +31,6 @@ class LucMCP_Tools {
     ];
 
     // ── Secret paths — never readable or searchable ──────────────────────────
-    // Entries without "/" match the file name anywhere in the tree
-    // ("*" at the end = file name prefix). Entries ending in "/" match a
-    // directory prefix from the WP root.
 
     private static $secret = [
         'wp-config*',
@@ -60,222 +41,285 @@ class LucMCP_Tools {
         '.git/',
     ];
 
+    const MAX_READ_LINES  = 600;
+    const MAX_READ_BYTES  = 200000;
+    const MAX_LIST        = 500;
+    const SEARCH_SECONDS  = 8;
+    const MAX_BATCH       = 20;
+
+    public static function needs_full_wp( string $tool, array $args = [] ): bool {
+        require_once __DIR__ . '/class-lucmcp-full-wp-tools.php';
+        return LucMCP_Full_WP_Tools::needed( $tool, $args );
+    }
+
     // ── Definitions ───────────────────────────────────────────────────────────
 
-    public static function definitions(): array {
+    private static function obj( array $props, array $required = [] ): array {
+        $s = [ 'type' => 'object', 'properties' => $props ?: new stdClass() ];
+        if ( $required ) $s['required'] = $required;
+        return $s;
+    }
+
+    private static function tool( string $name, string $desc, array $schema, bool $read_only, bool $destructive = false ): array {
         return [
-            // --- File ops ---
-            [
-                'name'        => 'wpmcp_read_file',
-                'description' => 'Read the contents of a file on the WordPress server. Path is relative to ABSPATH (e.g. wp-content/themes/mytheme/style.css). Files that may hold secrets (wp-config*, .env*, .htpasswd, .git/) are blocked.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'path'       => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH' ],
-                        'start_line' => [ 'type' => 'integer', 'description' => 'Start line (1-based, optional)' ],
-                        'end_line'   => [ 'type' => 'integer', 'description' => 'End line (1-based, optional)' ],
-                    ],
-                    'required' => [ 'path' ],
-                ],
+            'name'        => $name,
+            'description' => $desc,
+            'inputSchema' => $schema,
+            'annotations' => [
+                'readOnlyHint'    => $read_only,
+                'destructiveHint' => $destructive,
             ],
-            [
-                'name'        => 'wpmcp_patch_file',
-                'description' => 'Replace a specific line range in a file with new content. Safer than write_file — only the targeted lines change. A timestamped backup is created automatically. Path relative to ABSPATH.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'path'       => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH' ],
-                        'start_line' => [ 'type' => 'integer', 'description' => 'First line to replace (1-based, inclusive)' ],
-                        'end_line'   => [ 'type' => 'integer', 'description' => 'Last line to replace (1-based, inclusive)' ],
-                        'content'    => [ 'type' => 'string',  'description' => 'Replacement content for the line range' ],
-                        'dry_run'    => [ 'type' => 'boolean', 'description' => 'If true, return the resulting file without writing (preview mode)' ],
+        ];
+    }
+
+    public static function definitions(): array {
+        $path   = [ 'type' => 'string', 'description' => 'Path relative to the WordPress root, e.g. wp-content/themes/mytheme/style.css' ];
+        $sha    = [ 'type' => 'string', 'description' => 'Optional sha1 from wpmcp_read_file. The write is refused if the file changed since.' ];
+        $dry    = [ 'type' => 'boolean', 'description' => 'Preview the diff without writing' ];
+        $health = [ 'type' => 'boolean', 'description' => 'PHP files only: request the site after saving and roll back automatically on a fatal error (default true)' ];
+
+        return [
+            // --- Read ---
+            self::tool( 'wpmcp_read_file',
+                'Read a file with line numbers. The first line shows sha1 and total lines; pass the sha1 as expected_sha1 when editing. Long files are cut at ' . self::MAX_READ_LINES . ' lines: continue with start_line. Secret files (wp-config*, .env*, .htpasswd, .git/) are blocked.',
+                self::obj( [
+                    'path'       => $path,
+                    'start_line' => [ 'type' => 'integer', 'description' => 'First line (1-based)' ],
+                    'end_line'   => [ 'type' => 'integer', 'description' => 'Last line (1-based)' ],
+                ], [ 'path' ] ), true ),
+
+            self::tool( 'wpmcp_list_dir',
+                'List files and folders. Max ' . self::MAX_LIST . ' entries.',
+                self::obj( [
+                    'path'      => [ 'type' => 'string',  'description' => 'Folder relative to the WordPress root (empty = root)' ],
+                    'recursive' => [ 'type' => 'boolean', 'description' => 'Include subfolders (max depth 8)' ],
+                    'ext'       => [ 'type' => 'string',  'description' => 'Only this extension, e.g. "php"' ],
+                ] ), true ),
+
+            self::tool( 'wpmcp_search_files',
+                'Search file contents (text or regex). Default folder: the active theme; pass path "/" for the whole site. Uses grep when the host allows it, otherwise a time-limited PHP scan.',
+                self::obj( [
+                    'query'     => [ 'type' => 'string',  'description' => 'Text or regex' ],
+                    'path'      => [ 'type' => 'string',  'description' => 'Folder relative to the root. Default: active theme. "/" = whole site' ],
+                    'ext'       => [ 'type' => 'string',  'description' => 'Only this extension, e.g. "php"' ],
+                    'is_regex'  => [ 'type' => 'boolean', 'description' => 'Treat query as a regex' ],
+                    'max_files' => [ 'type' => 'integer', 'description' => 'Max matching files (default 50)' ],
+                ], [ 'query' ] ), true ),
+
+            self::tool( 'wpmcp_css_search',
+                'Search CSS files for a selector, property, value or regex.',
+                self::obj( [
+                    'query' => [ 'type' => 'string', 'description' => 'Selector, property, value or regex' ],
+                    'mode'  => [ 'type' => 'string', 'enum' => [ 'contains', 'selector', 'property', 'regex' ] ],
+                    'scope' => [ 'type' => 'string', 'enum' => [ 'both', 'theme', 'wp' ], 'description' => 'theme = themes + plugins, wp = core' ],
+                ], [ 'query' ] ), true ),
+
+            // --- Edit ---
+            self::tool( 'wpmcp_search_replace',
+                'Preferred edit tool. Replace an exact text block (must be unique unless replace_all). Returns a diff. Backup, atomic write, PHP syntax check and auto-rollback included.',
+                self::obj( [
+                    'path'          => $path,
+                    'old_text'      => [ 'type' => 'string', 'description' => 'Exact text to replace, copied from wpmcp_read_file without line numbers' ],
+                    'new_text'      => [ 'type' => 'string', 'description' => 'Replacement text' ],
+                    'replace_all'   => [ 'type' => 'boolean', 'description' => 'Replace every occurrence' ],
+                    'expected_sha1' => $sha,
+                    'dry_run'       => $dry,
+                    'health_check'  => $health,
+                ], [ 'path', 'old_text', 'new_text' ] ), false, true ),
+
+            self::tool( 'wpmcp_patch_file',
+                'Replace a line range. Prefer wpmcp_search_replace. Returns a diff.',
+                self::obj( [
+                    'path'          => $path,
+                    'start_line'    => [ 'type' => 'integer', 'description' => 'First line to replace (1-based)' ],
+                    'end_line'      => [ 'type' => 'integer', 'description' => 'Last line to replace (inclusive)' ],
+                    'content'       => [ 'type' => 'string',  'description' => 'New content for the range' ],
+                    'expected_sha1' => $sha,
+                    'dry_run'       => $dry,
+                    'health_check'  => $health,
+                ], [ 'path', 'start_line', 'end_line', 'content' ] ), false, true ),
+
+            self::tool( 'wpmcp_write_file',
+                'Create or overwrite a whole file. Returns a diff.',
+                self::obj( [
+                    'path'          => $path,
+                    'content'       => [ 'type' => 'string', 'description' => 'Full file content' ],
+                    'expected_sha1' => $sha,
+                    'dry_run'       => $dry,
+                    'health_check'  => $health,
+                ], [ 'path', 'content' ] ), false, true ),
+
+            self::tool( 'wpmcp_list_backups',
+                'List backups of a file, newest first.',
+                self::obj( [ 'path' => $path ], [ 'path' ] ), true ),
+
+            self::tool( 'wpmcp_restore_backup',
+                'Restore a file from a backup (default: newest). The current version is backed up first.',
+                self::obj( [
+                    'path'         => $path,
+                    'backup'       => [ 'type' => 'string', 'description' => 'Backup file name from wpmcp_list_backups (default: newest)' ],
+                    'dry_run'      => $dry,
+                    'health_check' => $health,
+                ], [ 'path' ] ), false, true ),
+
+            // --- Batch ---
+            self::tool( 'wpmcp_batch',
+                'Run up to ' . self::MAX_BATCH . ' tool calls in one request, in order (e.g. read several files, or several edits). Each result is reported separately. stop_on_error stops at the first failure.',
+                self::obj( [
+                    'calls' => [
+                        'type'  => 'array',
+                        'items' => self::obj( [
+                            'tool'      => [ 'type' => 'string', 'description' => 'Tool name, e.g. wpmcp_read_file' ],
+                            'arguments' => [ 'type' => 'object', 'description' => 'Arguments for that tool' ],
+                        ], [ 'tool' ] ),
                     ],
-                    'required' => [ 'path', 'start_line', 'end_line', 'content' ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_write_file',
-                'description' => 'Write (create or overwrite) a file on the WordPress server. A timestamped backup is created automatically. Core WP files are protected. PHP files are syntax-checked before writing. Path relative to ABSPATH.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'path'    => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH' ],
-                        'content' => [ 'type' => 'string',  'description' => 'Full file content to write' ],
-                        'dry_run' => [ 'type' => 'boolean', 'description' => 'If true, validate and return a preview without writing' ],
+                    'stop_on_error' => [ 'type' => 'boolean', 'description' => 'Stop at the first error (default false)' ],
+                ], [ 'calls' ] ), false, true ),
+
+            // --- Site ---
+            self::tool( 'wpmcp_cache_flush',
+                'Clear caches: OPcache, LiteSpeed Cache, Elementor CSS, WordPress object cache.',
+                self::obj( [
+                    'targets' => [
+                        'type'  => 'array',
+                        'items' => [ 'type' => 'string', 'enum' => [ 'all', 'opcache', 'litespeed', 'elementor', 'object' ] ],
+                        'description' => 'Default: all',
                     ],
-                    'required' => [ 'path', 'content' ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_list_dir',
-                'description' => 'List files and subdirectories at a path. Path relative to ABSPATH.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'path'      => [ 'type' => 'string',  'description' => 'Relative path from ABSPATH (empty = root)' ],
-                        'recursive' => [ 'type' => 'boolean', 'description' => 'Recurse into subdirectories (default false)' ],
-                        'ext'       => [ 'type' => 'string',  'description' => 'Filter by extension e.g. "css" or "php"' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_search_files',
-                'description' => 'Search file contents for a text string or regex across the WP directory. Returns matching file paths + line numbers.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'query'     => [ 'type' => 'string',  'description' => 'Search string or regex' ],
-                        'path'      => [ 'type' => 'string',  'description' => 'Directory to search (relative to ABSPATH, default: whole WP root)' ],
-                        'ext'       => [ 'type' => 'string',  'description' => 'File extension to limit search (e.g. "php", "css", "js")' ],
-                        'is_regex'  => [ 'type' => 'boolean', 'description' => 'Treat query as regex (default false)' ],
-                        'max_files' => [ 'type' => 'integer', 'description' => 'Stop after N matching files (default 50)' ],
-                    ],
-                    'required' => [ 'query' ],
-                ],
-            ],
-            // --- CSS ---
-            [
-                'name'        => 'wpmcp_css_search',
-                'description' => 'Search all CSS files in the WordPress/theme/plugin directories for a selector, property, value, or regex. Returns file path, line number, and context.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'query' => [ 'type' => 'string', 'description' => 'CSS selector, property, value snippet, or regex' ],
-                        'mode'  => [
-                            'type'        => 'string',
-                            'enum'        => [ 'contains', 'selector', 'property', 'regex' ],
-                            'description' => 'Match mode: contains=anywhere, selector=before {, property=declaration name, regex=custom',
-                        ],
-                        'scope' => [
-                            'type'        => 'string',
-                            'enum'        => [ 'both', 'theme', 'wp' ],
-                            'description' => 'both=everywhere, theme=themes+plugins, wp=core only',
-                        ],
-                    ],
-                    'required' => [ 'query' ],
-                ],
-            ],
+                ] ), false ),
+
+            self::tool( 'wpmcp_wp_info',
+                'WordPress version, site URL, active theme, active plugins, PHP version, shell availability.',
+                self::obj( [] ), true ),
+
+            self::tool( 'wpmcp_active_theme',
+                'Active theme folder, relative to the WordPress root.',
+                self::obj( [] ), true ),
+
+            // --- Site administration ---
+            self::tool( 'wpmcp_site_health',
+                'One-call site check: issues found, versions, pending updates, debug.log errors (24 h), cron, database size, autoload size, disk space.',
+                self::obj( [] ), true ),
+
+            self::tool( 'wpmcp_debug_log',
+                'Last lines of debug.log / PHP error log, optionally filtered.',
+                self::obj( [
+                    'lines'    => [ 'type' => 'integer', 'description' => 'Lines to return (default 50, max 500)' ],
+                    'level'    => [ 'type' => 'string', 'enum' => [ 'all', 'fatal', 'error', 'warning', 'notice', 'deprecated' ] ],
+                    'contains' => [ 'type' => 'string', 'description' => 'Only lines containing this text, e.g. a plugin folder' ],
+                ] ), true ),
+
+            self::tool( 'wpmcp_cron_list', 'WP-Cron events with next run; flags overdue ones.',
+                self::obj( [ 'overdue_only' => [ 'type' => 'boolean' ] ] ), true ),
+
+            self::tool( 'wpmcp_admins', 'Administrator accounts (login, name, email, registered).',
+                self::obj( [] ), true ),
+
+            self::tool( 'wpmcp_core_verify', 'Compare WordPress core files with official checksums; lists modified, missing and unknown PHP files (malware check).',
+                self::obj( [] ), true ),
+
+            self::tool( 'wpmcp_extensions_list', 'Installed plugins and themes with versions, active state and available updates.',
+                self::obj( [
+                    'type'    => [ 'type' => 'string', 'enum' => [ 'all', 'plugins', 'themes' ] ],
+                    'refresh' => [ 'type' => 'boolean', 'description' => 'Ask wordpress.org for updates first (slower)' ],
+                ] ), true ),
+
+            self::tool( 'wpmcp_extensions_update',
+                'Update plugins or themes. Each one is copied to the backup area first; if the site breaks after the update it is restored automatically.',
+                self::obj( [
+                    'type'  => [ 'type' => 'string', 'enum' => [ 'plugin', 'theme' ] ],
+                    'items' => [ 'type' => 'array', 'items' => [ 'type' => 'string' ], 'description' => 'Plugin files (akismet/akismet.php) or theme slugs, or ["all"]' ],
+                ], [ 'items' ] ), false, true ),
+
+            self::tool( 'wpmcp_plugin_toggle', 'Activate or deactivate a plugin; reverted automatically if the site breaks.',
+                self::obj( [
+                    'plugin' => [ 'type' => 'string', 'description' => 'Plugin file, e.g. akismet/akismet.php' ],
+                    'active' => [ 'type' => 'boolean' ],
+                ], [ 'plugin', 'active' ] ), false, true ),
+
+            // --- Database ---
+            self::tool( 'wpmcp_db_query',
+                'Read-only SQL (SELECT, SHOW, DESCRIBE, EXPLAIN) in a READ ONLY transaction. Use {prefix} for the table prefix. Secrets are redacted.',
+                self::obj( [
+                    'sql'   => [ 'type' => 'string', 'description' => 'e.g. SELECT ID, post_title FROM {prefix}posts WHERE post_status = \'publish\'' ],
+                    'limit' => [ 'type' => 'integer', 'description' => 'Max rows (default 50, max 200)' ],
+                ], [ 'sql' ] ), true ),
+
+            self::tool( 'wpmcp_option_get', 'Read an option (or many with % wildcard). Secrets are redacted.',
+                self::obj( [ 'name' => [ 'type' => 'string', 'description' => 'Option name, or pattern like woocommerce_%' ] ], [ 'name' ] ), true ),
+
+            self::tool( 'wpmcp_option_set', 'Create or update an option. Saves an undo file. siteurl/home/admin_email need confirm: true.',
+                self::obj( [
+                    'name'     => [ 'type' => 'string' ],
+                    'value'    => [ 'description' => 'New value (string, number, boolean, or JSON with json: true)' ],
+                    'json'     => [ 'type' => 'boolean', 'description' => 'value is a JSON string to decode into an array' ],
+                    'autoload' => [ 'type' => 'boolean' ],
+                    'confirm'  => [ 'type' => 'boolean' ],
+                ], [ 'name', 'value' ] ), false, true ),
+
+            self::tool( 'wpmcp_db_search_replace',
+                'Search and replace in the database, safe for serialized and JSON (Elementor) data. Dry run by default; set dry_run: false to apply (saves an undo file). Excludes users, usermeta, guid and transients.',
+                self::obj( [
+                    'search'  => [ 'type' => 'string' ],
+                    'replace' => [ 'type' => 'string' ],
+                    'tables'  => [ 'type' => 'array', 'items' => [ 'type' => 'string' ], 'description' => 'Without prefix. Default: posts, postmeta, options, termmeta, comments, commentmeta' ],
+                    'dry_run' => [ 'type' => 'boolean', 'description' => 'Default true' ],
+                ], [ 'search', 'replace' ] ), false, true ),
+
+            self::tool( 'wpmcp_db_undo', 'List undo files, or apply one (reverts an option change or a search & replace).',
+                self::obj( [ 'file' => [ 'type' => 'string', 'description' => 'Undo file name; omit to list' ] ] ), false, true ),
+
             // --- Git ---
-            [
-                'name'        => 'wpmcp_git_status',
-                'description' => 'Run git status in the WordPress root (or a specified path).',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'path' => [ 'type' => 'string', 'description' => 'Repo path relative to ABSPATH (default: root)' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_diff',
-                'description' => 'Show git diff. Optionally limit to a specific file.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'file'   => [ 'type' => 'string',  'description' => 'Specific file (relative to ABSPATH) — optional' ],
-                        'staged' => [ 'type' => 'boolean', 'description' => 'Show staged diff (git diff --cached)' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_pull',
-                'description' => 'Pull latest changes from the remote before working. Run this first to ensure you are not overwriting newer changes on the server.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'remote' => [ 'type' => 'string', 'description' => 'Remote name (default: origin)' ],
-                        'branch' => [ 'type' => 'string', 'description' => 'Branch to pull (default: current branch)' ],
-                        'pat'      => [ 'type' => 'string', 'description' => 'Optional GitHub PAT for this call only (never stored on the server)' ],
-                        'username' => [ 'type' => 'string', 'description' => 'Optional username for the PAT (default: x-access-token)' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_commit',
-                'description' => 'Stage changes and commit with a message. Specify paths to stage only those files, or leave empty to stage everything.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'message' => [ 'type' => 'string', 'description' => 'Commit message' ],
-                        'paths'   => [
-                            'type'        => 'array',
-                            'items'       => [ 'type' => 'string' ],
-                            'description' => 'Specific paths to stage (relative to ABSPATH). If empty, stages everything.',
-                        ],
-                    ],
-                    'required' => [ 'message' ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_push',
-                'description' => 'Push current branch to remote (origin by default).',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'remote' => [ 'type' => 'string', 'description' => 'Remote name (default: origin)' ],
-                        'branch' => [ 'type' => 'string', 'description' => 'Branch name (default: current branch)' ],
-                        'pat'      => [ 'type' => 'string', 'description' => 'Optional GitHub PAT for this call only (never stored on the server)' ],
-                        'username' => [ 'type' => 'string', 'description' => 'Optional username for the PAT (default: x-access-token)' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_log',
-                'description' => 'Show recent git commit log.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'count' => [ 'type' => 'integer', 'description' => 'Number of commits to show (default 10)' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_branch',
-                'description' => 'Create a new branch or switch to an existing one.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'name'   => [ 'type' => 'string',  'description' => 'Branch name' ],
-                        'create' => [ 'type' => 'boolean', 'description' => 'Create branch if it does not exist (default false)' ],
-                    ],
-                    'required' => [ 'name' ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_init',
-                'description' => 'Initialise a Git repository in the WordPress root (or a subdirectory) and optionally set the remote origin. Safe to run on an existing repo — it will not overwrite history.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'path'       => [ 'type' => 'string', 'description' => 'Directory to initialise (relative to ABSPATH, default: root)' ],
-                        'remote_url' => [ 'type' => 'string', 'description' => 'Remote URL to set as origin (optional)' ],
-                        'branch'     => [ 'type' => 'string', 'description' => 'Default branch name (default: main)' ],
-                    ],
-                ],
-            ],
-            [
-                'name'        => 'wpmcp_git_remote_setup',
-                'description' => 'Add or update the git remote origin with a clean URL (no credentials). Also removes a PAT embedded by older versions. For private repos, pass `pat` to wpmcp_git_pull / wpmcp_git_push per call; it is never stored.',
-                'inputSchema' => [
-                    'type'       => 'object',
-                    'properties' => [
-                        'repo_url' => [ 'type' => 'string', 'description' => 'Repo URL without credentials, e.g. https://github.com/org/repo.git' ],
-                        'username' => [ 'type' => 'string', 'description' => 'GitHub username (optional, shown in admin only)' ],
-                    ],
-                    'required' => [ 'repo_url' ],
-                ],
-            ],
-            // --- WP info ---
-            [
-                'name'        => 'wpmcp_wp_info',
-                'description' => 'Return WordPress site info: version, site URL, active theme, active plugins, PHP version, WP root path.',
-                'inputSchema' => [ 'type' => 'object', 'properties' => new stdClass() ],
-            ],
-            [
-                'name'        => 'wpmcp_active_theme',
-                'description' => 'Return the absolute path to the active theme directory (useful for scoping file operations).',
-                'inputSchema' => [ 'type' => 'object', 'properties' => new stdClass() ],
-            ],
+            self::tool( 'wpmcp_git_status', 'git status.',
+                self::obj( [ 'path' => [ 'type' => 'string', 'description' => 'Repo folder relative to the root (default: root)' ] ] ), true ),
+
+            self::tool( 'wpmcp_git_diff', 'git diff, optionally for one file.',
+                self::obj( [
+                    'file'   => [ 'type' => 'string',  'description' => 'File relative to the root' ],
+                    'staged' => [ 'type' => 'boolean', 'description' => 'Staged changes (--cached)' ],
+                ] ), true ),
+
+            self::tool( 'wpmcp_git_log', 'Recent commits.',
+                self::obj( [ 'count' => [ 'type' => 'integer', 'description' => 'Number of commits (default 10, max 200)' ] ] ), true ),
+
+            self::tool( 'wpmcp_git_pull', 'git pull --ff-only.',
+                self::obj( self::git_remote_props( 'Branch to pull (default: current)' ) ), false ),
+
+            self::tool( 'wpmcp_git_commit', 'Stage and commit. Without paths, stages everything.',
+                self::obj( [
+                    'message' => [ 'type' => 'string', 'description' => 'Commit message' ],
+                    'paths'   => [ 'type' => 'array', 'items' => [ 'type' => 'string' ], 'description' => 'Paths to stage (relative to the root)' ],
+                ], [ 'message' ] ), false ),
+
+            self::tool( 'wpmcp_git_push', 'git push.',
+                self::obj( self::git_remote_props( 'Branch (default: current)' ) ), false ),
+
+            self::tool( 'wpmcp_git_branch', 'Create or switch branch.',
+                self::obj( [
+                    'name'   => [ 'type' => 'string',  'description' => 'Branch name' ],
+                    'create' => [ 'type' => 'boolean', 'description' => 'Create it' ],
+                ], [ 'name' ] ), false ),
+
+            self::tool( 'wpmcp_git_init', 'Initialise a repo (safe on an existing repo) and optionally set origin.',
+                self::obj( [
+                    'path'       => [ 'type' => 'string', 'description' => 'Folder relative to the root (default: root)' ],
+                    'remote_url' => [ 'type' => 'string', 'description' => 'Origin URL without credentials' ],
+                    'branch'     => [ 'type' => 'string', 'description' => 'Default branch (default: main)' ],
+                ] ), false ),
+
+            self::tool( 'wpmcp_git_remote_setup', 'Set origin to a clean URL (no credentials stored). Pass `pat` to pull/push per call.',
+                self::obj( [
+                    'repo_url' => [ 'type' => 'string', 'description' => 'Repo URL without credentials' ],
+                    'username' => [ 'type' => 'string', 'description' => 'Username (shown in admin only)' ],
+                ], [ 'repo_url' ] ), false ),
+        ];
+    }
+
+    private static function git_remote_props( string $branch_desc ): array {
+        return [
+            'remote'   => [ 'type' => 'string', 'description' => 'Remote (default: origin)' ],
+            'branch'   => [ 'type' => 'string', 'description' => $branch_desc ],
+            'pat'      => [ 'type' => 'string', 'description' => 'Optional token for this call only (never stored)' ],
+            'username' => [ 'type' => 'string', 'description' => 'Optional token username (default: x-access-token)' ],
         ];
     }
 
@@ -284,11 +328,31 @@ class LucMCP_Tools {
     public static function dispatch( string $name, array $args ) {
         switch ( $name ) {
             case 'wpmcp_read_file':        return self::read_file( $args );
-            case 'wpmcp_patch_file':       return self::patch_file( $args );
-            case 'wpmcp_write_file':       return self::write_file( $args );
             case 'wpmcp_list_dir':         return self::list_dir( $args );
             case 'wpmcp_search_files':     return self::search_files( $args );
-            case 'wpmcp_css_search':       return LucMCP_CSS::search( $args['query'] ?? '', $args['scope'] ?? 'both', $args['mode'] ?? 'contains' );
+            case 'wpmcp_css_search':       return LucMCP_CSS::search( (string) ( $args['query'] ?? '' ), (string) ( $args['scope'] ?? 'both' ), (string) ( $args['mode'] ?? 'contains' ) );
+            case 'wpmcp_search_replace':   return LucMCP_Edit::search_replace( $args );
+            case 'wpmcp_patch_file':       return LucMCP_Edit::patch_lines( $args );
+            case 'wpmcp_write_file':       return LucMCP_Edit::write( $args );
+            case 'wpmcp_list_backups':     return LucMCP_Edit::list_backups( $args );
+            case 'wpmcp_restore_backup':   return LucMCP_Edit::restore( $args );
+            case 'wpmcp_batch':            return self::batch( $args );
+            case 'wpmcp_cache_flush':      return LucMCP_Cache::flush( $args );
+            case 'wpmcp_wp_info':          return self::wp_info();
+            case 'wpmcp_active_theme':     return self::relative( self::active_theme_dir() );
+            case 'wpmcp_site_health':      return LucMCP_Site::health( $args );
+            case 'wpmcp_debug_log':        return LucMCP_Site::debug_log( $args );
+            case 'wpmcp_cron_list':        return LucMCP_Site::cron_list( $args );
+            case 'wpmcp_admins':           return LucMCP_Site::admins();
+            case 'wpmcp_core_verify':      return LucMCP_Site::core_verify();
+            case 'wpmcp_extensions_list':  return LucMCP_Extensions::list( $args );
+            case 'wpmcp_extensions_update':return LucMCP_Extensions::update( $args );
+            case 'wpmcp_plugin_toggle':    return LucMCP_Extensions::toggle( $args );
+            case 'wpmcp_db_query':         return LucMCP_DB::query( $args );
+            case 'wpmcp_option_get':       return LucMCP_DB::option_get( $args );
+            case 'wpmcp_option_set':       return LucMCP_DB::option_set( $args );
+            case 'wpmcp_db_search_replace':return LucMCP_DB::search_replace( $args );
+            case 'wpmcp_db_undo':          return LucMCP_DB::undo( $args );
             case 'wpmcp_git_status':       return LucMCP_Git::status( $args );
             case 'wpmcp_git_diff':         return LucMCP_Git::diff( $args );
             case 'wpmcp_git_pull':         return LucMCP_Git::pull( $args );
@@ -298,18 +362,45 @@ class LucMCP_Tools {
             case 'wpmcp_git_branch':       return LucMCP_Git::branch( $args );
             case 'wpmcp_git_init':         return LucMCP_Git::init( $args );
             case 'wpmcp_git_remote_setup': return LucMCP_Git::remote_setup( $args );
-            case 'wpmcp_wp_info':          return self::wp_info();
-            case 'wpmcp_active_theme':     return self::active_theme();
             default:                       throw new \Exception( "Unknown tool: $name" );
         }
     }
 
-    // ── Path resolution + protection ─────────────────────────────────────────
+    private static function batch( array $args ): string {
+        $calls = array_values( (array) ( $args['calls'] ?? [] ) );
+        if ( ! $calls ) throw new \Exception( 'calls must not be empty.' );
+        if ( count( $calls ) > self::MAX_BATCH ) throw new \Exception( 'Max ' . self::MAX_BATCH . ' calls per batch.' );
 
-    /**
-     * Collapse "." / ".." segments and unify separators, without touching
-     * the filesystem (works for paths that do not exist yet).
-     */
+        $stop = ! empty( $args['stop_on_error'] );
+        $out  = [];
+        $ok   = 0;
+
+        foreach ( $calls as $i => $call ) {
+            $tool = (string) ( $call['tool'] ?? '' );
+            $targ = is_array( $call['arguments'] ?? null ) ? $call['arguments'] : [];
+            $head = '### [' . ( $i + 1 ) . "] $tool";
+
+            if ( $tool === 'wpmcp_batch' ) {
+                $out[] = "$head\nError: nested batch is not allowed.";
+                if ( $stop ) break;
+                continue;
+            }
+            try {
+                $r     = self::dispatch( $tool, $targ );
+                $out[] = $head . "\n" . ( is_string( $r ) ? $r : json_encode( $r, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
+                $ok++;
+            } catch ( \Throwable $e ) {
+                $out[] = "$head\nError: " . $e->getMessage();
+                if ( $stop ) break;
+            }
+        }
+
+        return "$ok/" . count( $calls ) . " calls succeeded.\n\n" . implode( "\n\n", $out );
+    }
+
+    // ── Path resolution + guards ──────────────────────────────────────────────
+
+    /** Collapse "." / ".." segments and unify separators, without touching the filesystem. */
     public static function normalize( string $path ): string {
         $path  = str_replace( '\\', '/', $path );
         $lead  = ( substr( $path, 0, 1 ) === '/' ) ? '/' : '';
@@ -324,18 +415,16 @@ class LucMCP_Tools {
 
     /** Normalised absolute WP root, without trailing slash. */
     public static function root(): string {
-        return self::normalize( realpath( ABSPATH ) ?: ABSPATH );
+        static $root = null;
+        return $root ?? ( $root = self::normalize( realpath( ABSPATH ) ?: ABSPATH ) );
     }
 
     /**
      * Resolve a path relative to the WP root and make sure it stays inside it.
-     * Symlinks are resolved for the existing part of the path, so a link that
-     * points outside the root is blocked too.
+     * Symlinks are resolved for the existing part of the path.
      */
     public static function resolve( string $rel ): string {
-        if ( strpos( $rel, "\0" ) !== false ) {
-            throw new \Exception( 'Invalid path.' );
-        }
+        if ( strpos( $rel, "\0" ) !== false ) throw new \Exception( 'Invalid path.' );
 
         $root = self::root();
         $abs  = self::normalize( $root . '/' . ltrim( str_replace( '\\', '/', $rel ), '/' ) );
@@ -344,22 +433,18 @@ class LucMCP_Tools {
         if ( $real !== false ) {
             $real = self::normalize( $real );
         } else {
-            // Path does not exist yet: resolve the nearest existing parent.
             $parent = $abs;
             do {
                 $parent = dirname( $parent );
             } while ( strlen( $parent ) > 1 && realpath( $parent ) === false && $parent !== dirname( $parent ) );
 
             $rp   = realpath( $parent );
-            $real = ( $rp === false )
-                ? $abs
-                : self::normalize( $rp ) . substr( $abs, strlen( self::normalize( $parent ) ) );
+            $real = ( $rp === false ) ? $abs : self::normalize( $rp ) . substr( $abs, strlen( self::normalize( $parent ) ) );
         }
 
         if ( $real !== $root && strpos( $real, $root . '/' ) !== 0 ) {
             throw new \Exception( "Path outside the WordPress root blocked: $rel" );
         }
-
         return $real;
     }
 
@@ -370,7 +455,6 @@ class LucMCP_Tools {
         return $abs === $root ? '' : substr( $abs, strlen( $root ) + 1 );
     }
 
-    /** Return the first guard in $list that matches $rel, or null. */
     private static function match_guard( string $rel, array $list ): ?string {
         $rel  = strtolower( ltrim( self::normalize( $rel ), '/' ) );
         $base = basename( $rel );
@@ -390,20 +474,18 @@ class LucMCP_Tools {
         return null;
     }
 
-    private static function check_write_enabled(): void {
+    public static function check_write_enabled(): void {
         if ( ! get_option( 'lucmcp_allow_write', false ) ) {
             throw new \Exception( 'Write operations are disabled. Enable them in Tools → WP MCP Tunnel → Settings.' );
         }
     }
 
     /** $abs must come from resolve(). */
-    private static function check_protected( string $abs ): void {
+    public static function check_protected( string $abs ): void {
         $rel = self::relative( $abs );
-
         if ( self::in_backup_dir( $abs ) ) {
             throw new \Exception( "Write blocked: '$rel' is inside the backup directory." );
         }
-
         $guard = self::match_guard( $rel, self::$protected );
         if ( $guard !== null ) {
             throw new \Exception( "Write blocked: '$rel' is protected ($guard)." );
@@ -411,7 +493,7 @@ class LucMCP_Tools {
     }
 
     /** $abs must come from resolve(). */
-    private static function check_secret( string $abs ): void {
+    public static function check_secret( string $abs ): void {
         $rel   = self::relative( $abs );
         $guard = self::match_guard( $rel, self::$secret );
         if ( $guard !== null ) {
@@ -419,21 +501,19 @@ class LucMCP_Tools {
         }
     }
 
-    private static function is_secret( string $abs ): bool {
-        return self::match_guard( self::relative( $abs ), self::$secret ) !== null
-            || self::in_backup_dir( $abs );
+    public static function is_secret( string $abs ): bool {
+        return self::match_guard( self::relative( $abs ), self::$secret ) !== null || self::in_backup_dir( $abs );
     }
 
-    /** True for anything inside wp-content/lucmcp-backups-* (no filesystem side effects). */
     private static function in_backup_dir( string $abs ): bool {
         return (bool) preg_match( '#(^|/)lucmcp-backups(-[^/]*)?(/|$)#i', self::relative( $abs ) );
     }
 
-    // ── Timestamped backup (keep last 5), stored outside public access ──────
+    // ── Backup folder ─────────────────────────────────────────────────────────
 
     /**
-     * Backups go one level above the WP root when possible (not web-reachable).
-     * Otherwise into wp-content/lucmcp-backups-<random>/ with deny rules.
+     * One level above the WP root when writable (not web-reachable),
+     * otherwise wp-content/lucmcp-backups-<random>/ with deny rules.
      */
     public static function backup_dir(): string {
         static $dir = null;
@@ -446,321 +526,293 @@ class LucMCP_Tools {
 
         $key = get_option( 'lucmcp_backup_key', '' );
         if ( ! $key ) {
-            $key = wp_generate_password( 20, false );
+            $key = bin2hex( random_bytes( 10 ) );
             update_option( 'lucmcp_backup_key', $key, false );
         }
 
         $dir = self::normalize( WP_CONTENT_DIR ) . '/lucmcp-backups-' . $key;
-        if ( ! is_dir( $dir ) ) {
-            wp_mkdir_p( $dir );
-        }
+        if ( ! is_dir( $dir ) ) wp_mkdir_p( $dir );
         if ( ! file_exists( "$dir/.htaccess" ) ) {
             file_put_contents( "$dir/.htaccess",
                 "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n" );
         }
-        if ( ! file_exists( "$dir/index.php" ) ) {
-            file_put_contents( "$dir/index.php", "<?php\n// Silence is golden.\n" );
-        }
+        if ( ! file_exists( "$dir/index.php" ) ) file_put_contents( "$dir/index.php", "<?php\n// Silence is golden.\n" );
 
         return $dir;
     }
 
-    private static function backup( string $abs_path ): string {
-        if ( ! is_file( $abs_path ) ) return '';
+    // ── PHP syntax check ──────────────────────────────────────────────────────
 
-        $dir   = self::backup_dir();
-        $name  = str_replace( '/', '__', self::relative( $abs_path ) );
-        $stamp = date( 'Ymd-His' );
-        $bak   = "$dir/$name.$stamp.bak";
-
-        if ( ! @copy( $abs_path, $bak ) ) {
-            throw new \Exception( 'Backup failed — file NOT written. Check that the backup directory is writable.' );
-        }
-
-        $baks = glob( "$dir/" . addcslashes( $name, '*?[]' ) . '.*.bak' );
-        if ( $baks && count( $baks ) > 5 ) {
-            sort( $baks );
-            foreach ( array_slice( $baks, 0, count( $baks ) - 5 ) as $old ) {
-                @unlink( $old );
-            }
-        }
-
-        return $bak;
-    }
-
-    // ── PHP syntax validation ─────────────────────────────────────────────────
-
+    /** Kept for compatibility with older callers. */
     public static function can_exec(): bool {
-        if ( ! function_exists( 'exec' ) ) return false;
-        $disabled = array_map( 'trim', explode( ',', (string) ini_get( 'disable_functions' ) ) );
-        return ! in_array( 'exec', $disabled, true );
+        return LucMCP_Shell::available();
     }
 
-    private static function validate_php( string $content, string $path ): void {
+    public static function validate_php( string $content, string $path ): void {
         if ( strtolower( pathinfo( $path, PATHINFO_EXTENSION ) ) !== 'php' ) return;
 
-        // Without exec(): parse in-process (catches syntax errors only).
-        if ( ! self::can_exec() ) {
-            try {
-                token_get_all( $content, TOKEN_PARSE );
-            } catch ( \ParseError $e ) {
-                throw new \Exception( "PHP syntax error — file NOT written.\n$path line {$e->getLine()}: {$e->getMessage()}" );
-            }
-            return;
+        // Fast in-process parse first: catches syntax errors without a shell.
+        try {
+            token_get_all( $content, TOKEN_PARSE );
+        } catch ( \ParseError $e ) {
+            throw new \Exception( "PHP syntax error — file NOT written.\n$path line {$e->getLine()}: {$e->getMessage()}" );
         }
 
-        $tmp = tempnam( sys_get_temp_dir(), 'lucmcp_php_' );
+        // Full lint (compile errors) when a shell is available.
+        if ( ! LucMCP_Shell::available() || ! defined( 'PHP_BINARY' ) || PHP_BINARY === '' ) return;
+        if ( stripos( basename( PHP_BINARY ), 'php' ) === false || stripos( basename( PHP_BINARY ), 'fpm' ) !== false ) return;
+
+        $tmp = tempnam( sys_get_temp_dir(), 'wpmcp_php_' );
         file_put_contents( $tmp, $content );
-
-        $php  = escapeshellarg( PHP_BINARY );
-        $out  = [];
-        $code = 0;
-        exec( "$php -l " . escapeshellarg( $tmp ) . ' 2>&1', $out, $code );
-        @unlink( $tmp );
-
-        if ( $code !== 0 ) {
-            $err = str_replace( $tmp, $path, implode( ' ', $out ) );
-            throw new \Exception( "PHP syntax error — file NOT written.\n$err" );
+        try {
+            $r = LucMCP_Shell::run( escapeshellarg( PHP_BINARY ) . ' -n -l ' . escapeshellarg( $tmp ), '', 10 );
+        } finally {
+            @unlink( $tmp );
+        }
+        if ( $r['code'] !== 0 && ! $r['timed_out'] && stripos( $r['output'], 'error' ) !== false ) {
+            throw new \Exception( "PHP error — file NOT written.\n" . str_replace( $tmp, $path, $r['output'] ) );
         }
     }
 
-    // ── File ops ──────────────────────────────────────────────────────────────
+    // ── Read ──────────────────────────────────────────────────────────────────
 
     private static function read_file( array $args ): string {
         $path = self::resolve( $args['path'] ?? '' );
         self::check_secret( $path );
         if ( ! is_file( $path ) ) throw new \Exception( "File not found: {$args['path']}" );
 
-        $lines = file( $path, FILE_IGNORE_NEW_LINES );
-        if ( $lines === false ) throw new \Exception( "Cannot read file: {$args['path']}" );
+        $content = @file_get_contents( $path );
+        if ( $content === false ) throw new \Exception( "Cannot read file: {$args['path']}" );
 
-        $start = isset( $args['start_line'] ) ? max( 1, (int) $args['start_line'] ) - 1 : 0;
-        $end   = isset( $args['end_line'] )   ? min( count( $lines ), (int) $args['end_line'] ) : count( $lines );
-
-        $slice = array_slice( $lines, $start, $end - $start );
-        $out   = [];
-        foreach ( $slice as $i => $line ) {
-            $out[] = sprintf( '%5d  %s', $start + $i + 1, $line );
-        }
-
-        return implode( "\n", $out );
-    }
-
-    private static function patch_file( array $args ): string {
-        self::check_write_enabled();
-
-        $path    = self::resolve( $args['path'] ?? '' );
-        self::check_protected( $path );
-        if ( ! is_file( $path ) ) throw new \Exception( "File not found: {$args['path']}" );
-
-        $start   = max( 1, (int) $args['start_line'] );
-        $end     = max( $start, (int) $args['end_line'] );
-        $content = $args['content'] ?? '';
-        $dry_run = ! empty( $args['dry_run'] );
-
-        $lines = file( $path );
-        if ( $lines === false ) throw new \Exception( "Cannot read file: {$args['path']}" );
-
+        $lines = explode( "\n", $content );
+        if ( end( $lines ) === '' ) array_pop( $lines );
         $total = count( $lines );
-        if ( $start > $total ) throw new \Exception( "start_line ($start) exceeds file length ($total lines)." );
 
-        // Ensure replacement ends with newline
-        $replacement = $content;
-        if ( $replacement !== '' && substr( $replacement, -1 ) !== "\n" ) {
-            $replacement .= "\n";
+        $start = isset( $args['start_line'] ) ? max( 1, (int) $args['start_line'] ) : 1;
+        $end   = isset( $args['end_line'] ) ? min( $total, (int) $args['end_line'] ) : $total;
+        $end   = min( $end, $start + self::MAX_READ_LINES - 1 );
+
+        $out   = [];
+        $bytes = 0;
+        for ( $i = $start; $i <= $end; $i++ ) {
+            $line   = rtrim( $lines[ $i - 1 ], "\r" );
+            $bytes += strlen( $line );
+            if ( $bytes > self::MAX_READ_BYTES ) { $end = $i - 1; break; }
+            $out[] = sprintf( '%5d  %s', $i, $line );
         }
 
-        $new_lines = array_merge(
-            array_slice( $lines, 0, $start - 1 ),
-            [ $replacement ],
-            array_slice( $lines, $end )
-        );
-        $new_content = implode( '', $new_lines );
-
-        self::validate_php( $new_content, $args['path'] );
-
-        if ( $dry_run ) {
-            return "DRY RUN — nothing written.\n\nResult preview:\n" . $new_content;
+        $head = sprintf( '# %s | sha1: %s | lines: %d | %s', self::relative( $path ), sha1( $content ), $total, self::human_size( strlen( $content ) ) );
+        if ( $end < $total && ( ! isset( $args['end_line'] ) || $end < (int) $args['end_line'] ) ) {
+            $head .= sprintf( ' | showing %d–%d, continue with start_line=%d', $start, $end, $end + 1 );
         }
-
-        $bak   = self::backup( $path );
-        $bytes = file_put_contents( $path, $new_content );
-        if ( $bytes === false ) throw new \Exception( "Write failed: {$args['path']}" );
-
-        LucMCP_Auth::log( 'PATCH_FILE', [ 'path' => $args['path'], 'lines' => "$start-$end" ] );
-        return "Patched {$args['path']} (lines $start–$end replaced). Backup: " . basename( $bak );
-    }
-
-    private static function write_file( array $args ): string {
-        self::check_write_enabled();
-
-        $path    = self::resolve( $args['path'] ?? '' );
-        self::check_protected( $path );
-        $content = $args['content'] ?? '';
-        $dry_run = ! empty( $args['dry_run'] );
-
-        self::validate_php( $content, $args['path'] );
-
-        if ( $dry_run ) {
-            return "DRY RUN — nothing written.\n\nContent preview (" . strlen( $content ) . " bytes):\n" . $content;
-        }
-
-        $bak = self::backup( $path );
-
-        $dir = dirname( $path );
-        if ( ! is_dir( $dir ) ) {
-            wp_mkdir_p( $dir );
-        }
-
-        $bytes = file_put_contents( $path, $content );
-        if ( $bytes === false ) throw new \Exception( "Write failed: {$args['path']}" );
-
-        LucMCP_Auth::log( 'WRITE_FILE', [ 'path' => $args['path'], 'bytes' => $bytes ] );
-        $bak_note = $bak ? ' Backup: ' . basename( $bak ) . '.' : '';
-        return "Written $bytes bytes to {$args['path']}.$bak_note";
+        return $head . "\n" . implode( "\n", $out );
     }
 
     private static function list_dir( array $args ): string {
-        $rel  = $args['path'] ?? '';
+        $rel  = (string) ( $args['path'] ?? '' );
         $base = self::resolve( $rel );
         if ( ! is_dir( $base ) ) throw new \Exception( "Not a directory: $rel" );
 
-        $recursive = ! empty( $args['recursive'] );
-        $ext       = isset( $args['ext'] ) ? strtolower( ltrim( $args['ext'], '.' ) ) : null;
-
+        $ext = isset( $args['ext'] ) ? strtolower( ltrim( (string) $args['ext'], '.' ) ) : null;
         $out = [];
-        self::scan_dir( $base, $base, $recursive, $ext, $out, 0 );
+        self::scan_dir( $base, ! empty( $args['recursive'] ), $ext, $out, 0 );
 
+        if ( count( $out ) >= self::MAX_LIST ) {
+            $out   = array_slice( $out, 0, self::MAX_LIST );
+            $out[] = '… (list cut at ' . self::MAX_LIST . ' entries; narrow the path or use ext)';
+        }
         return implode( "\n", $out ) ?: '(empty directory)';
     }
 
-    private static function scan_dir( string $base, string $dir, bool $recursive, ?string $ext, array &$out, int $depth ): void {
+    private static function scan_dir( string $dir, bool $recursive, ?string $ext, array &$out, int $depth ): void {
         static $skip = [ 'node_modules', '.git', 'vendor', '.svn', '__pycache__' ];
-        if ( $depth > 8 ) return;
+        if ( $depth > 8 || count( $out ) >= self::MAX_LIST ) return;
 
-        $items = scandir( $dir );
+        $items = @scandir( $dir ) ?: [];
         foreach ( $items as $item ) {
             if ( $item === '.' || $item === '..' ) continue;
-            $abs = $dir . DIRECTORY_SEPARATOR . $item;
+            if ( count( $out ) >= self::MAX_LIST ) return;
+            $abs = $dir . '/' . $item;
 
             if ( is_dir( $abs ) ) {
-                if ( in_array( $item, $skip, true ) ) continue;
-                $out[] = str_repeat( '  ', $depth ) . "📁 $item/";
-                if ( $recursive ) self::scan_dir( $base, $abs, true, $ext, $out, $depth + 1 );
+                if ( in_array( $item, $skip, true ) || stripos( $item, 'lucmcp-backups' ) === 0 ) continue;
+                $out[] = str_repeat( '  ', $depth ) . "$item/";
+                if ( $recursive ) self::scan_dir( $abs, true, $ext, $out, $depth + 1 );
             } else {
                 if ( $ext && strtolower( pathinfo( $item, PATHINFO_EXTENSION ) ) !== $ext ) continue;
-                if ( preg_match( '/\.\d{8}-\d{6}\.bak$/', $item ) ) continue;
-                $out[] = str_repeat( '  ', $depth ) . "  $item  (" . self::human_size( filesize( $abs ) ) . ")";
+                if ( preg_match( '/\.\d{8}-\d{6}(-\d+)?\.bak$/', $item ) || strpos( $item, '.wpmcp-' ) === 0 ) continue;
+                $out[] = str_repeat( '  ', $depth ) . $item . '  (' . self::human_size( (int) @filesize( $abs ) ) . ')';
             }
         }
     }
 
-    private static function search_files( array $args ): string {
-        $query    = $args['query']     ?? '';
-        $rel      = $args['path']      ?? '';
-        $ext      = $args['ext']       ?? null;
-        $is_regex = ! empty( $args['is_regex'] );
-        $max      = (int) ( $args['max_files'] ?? 50 );
+    // ── Search ────────────────────────────────────────────────────────────────
 
-        $base = self::resolve( $rel );
+    private static function search_files( array $args ): string {
+        $query    = (string) ( $args['query'] ?? '' );
+        $is_regex = ! empty( $args['is_regex'] );
+        $ext      = isset( $args['ext'] ) ? strtolower( ltrim( (string) $args['ext'], '.' ) ) : null;
+        $max      = min( 200, max( 1, (int) ( $args['max_files'] ?? 50 ) ) );
+        if ( $query === '' ) throw new \Exception( 'query must not be empty.' );
+        if ( $ext !== null && ! preg_match( '/^[a-z0-9]{1,10}$/', $ext ) ) throw new \Exception( "Invalid ext: $ext" );
+
+        $rel  = (string) ( $args['path'] ?? '' );
+        $base = $rel === '' ? self::active_theme_dir() : self::resolve( $rel === '/' ? '' : $rel );
         if ( ! is_dir( $base ) ) throw new \Exception( "Not a directory: $rel" );
 
-        $files = [];
-        self::collect_files( $base, $files, $ext );
-
-        $pattern = $is_regex ? '~' . str_replace( '~', '\~', $query ) . '~i' : null;
-        if ( $pattern !== null && @preg_match( $pattern, '' ) === false ) {
-            throw new \Exception( "Invalid regex: $query" );
+        $pattern = null;
+        if ( $is_regex ) {
+            $pattern = '~' . str_replace( '~', '\~', $query ) . '~i';
+            if ( @preg_match( $pattern, '' ) === false ) throw new \Exception( "Invalid regex: $query" );
         }
-        $results = [];
 
-        foreach ( $files as $file ) {
-            if ( count( $results ) >= $max ) break;
-            $lines = @file( $file, FILE_IGNORE_NEW_LINES );
-            if ( ! $lines ) continue;
-
-            foreach ( $lines as $i => $line ) {
-                $match = $pattern
-                    ? (bool) @preg_match( $pattern, $line )
-                    : ( stripos( $line, $query ) !== false );
-
-                if ( $match ) {
-                    $results[ $file ][] = ( $i + 1 ) . ': ' . trim( $line );
-                }
+        $t0      = microtime( true );
+        $results = null;
+        $engine  = 'php';
+        $partial = false;
+        if ( LucMCP_Shell::which( 'grep' ) !== '' ) {
+            $results = self::grep( $base, $query, $is_regex, $ext, $max );
+            if ( $results !== null ) {
+                $engine  = 'grep';
+                $partial = ( microtime( true ) - $t0 ) >= self::SEARCH_SECONDS - 0.3;
             }
         }
+        if ( $results === null ) {
+            [ $results, $partial ] = self::php_search( $base, $query, $pattern, $ext, $max );
+        }
 
-        if ( ! $results ) return "No matches found for: $query";
+        $ms    = (int) round( ( microtime( true ) - $t0 ) * 1000 );
+        $scope = '/' . self::relative( $base );
+        if ( ! $results ) return "No matches for \"$query\" in $scope ($engine, {$ms} ms)." . ( $partial ? ' Time limit reached: narrow the path.' : '' );
 
         $out = [];
         foreach ( $results as $file => $hits ) {
-            $relpath = '/' . self::relative( $file );
-            $out[]   = "\n── $relpath ──";
-            foreach ( array_slice( $hits, 0, 10 ) as $h ) {
-                $out[] = "  $h";
-            }
-            if ( count( $hits ) > 10 ) {
-                $out[] = '  … (' . ( count( $hits ) - 10 ) . ' more)';
-            }
+            $out[] = "\n── /" . self::relative( $file ) . ' ──';
+            foreach ( array_slice( $hits, 0, 10 ) as $h ) $out[] = '  ' . $h;
+            if ( count( $hits ) > 10 ) $out[] = '  … (more matches in this file)';
         }
 
-        return count( $results ) . " file(s) matched.\n" . implode( "\n", $out );
+        return count( $results ) . " file(s) matched in $scope ($engine, {$ms} ms)"
+            . ( count( $results ) >= $max ? ", stopped at $max files" : '' )
+            . ( $partial ? ', time limit reached (partial results)' : '' )
+            . '.' . implode( "\n", $out );
     }
 
-    private static function collect_files( string $dir, array &$out, ?string $ext ): void {
-        static $skip = [ 'node_modules', '.git', 'vendor', '.svn' ];
+    /** grep fast path. Returns null when grep cannot be used. */
+    private static function grep( string $base, string $query, bool $is_regex, ?string $ext, int $max ): ?array {
+        $grep = escapeshellarg( LucMCP_Shell::which( 'grep' ) ) . ' -rnIi --max-count=11'
+            . ( $is_regex ? ' -E' : ' -F' )
+            . ' --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=vendor --exclude-dir=.svn --exclude-dir=' . escapeshellarg( 'lucmcp-backups*' )
+            . ' --exclude=' . escapeshellarg( '*.bak' ) . ' --exclude=' . escapeshellarg( 'wp-config*' ) . ' --exclude=' . escapeshellarg( '.env*' )
+            . ( $ext ? ' --include=' . escapeshellarg( '*.' . $ext ) : '' )
+            . ' -e ' . escapeshellarg( $query ) . ' -- ' . escapeshellarg( $base );
+
+        // head stops grep as soon as there are enough lines (no full-site scan
+        // for a handful of results). The marker line carries grep's exit code.
+        $limit = $max * 11 + 1;
+        $cmd   = "sh -c " . escapeshellarg( "( $grep 2>/dev/null; echo __WPMCP_RC=\$? ) | head -n $limit" );
+
+        try {
+            $r = LucMCP_Shell::run( $cmd, '', self::SEARCH_SECONDS, 4194304 );
+        } catch ( \Throwable $e ) {
+            return null;
+        }
+        if ( preg_match( '/__WPMCP_RC=(\d+)/', $r['output'], $rc ) && (int) $rc[1] > 1 ) {
+            return null; // grep error (e.g. regex it cannot parse): fall back to PHP
+        }
+
+        $results = [];
+        foreach ( explode( "\n", $r['output'] ) as $line ) {
+            if ( ! preg_match( '/^(.+?):(\d+):(.*)$/', $line, $m ) ) continue;
+            $file = $m[1];
+            if ( self::is_secret( $file ) ) continue;
+            if ( ! isset( $results[ $file ] ) && count( $results ) >= $max ) break;
+            $results[ $file ][] = $m[2] . ': ' . mb_substr( trim( $m[3] ), 0, 300 );
+        }
+        return $results;
+    }
+
+    /** @return array{0:array,1:bool} results, partial */
+    private static function php_search( string $base, string $query, ?string $pattern, ?string $ext, int $max ): array {
+        $deadline = microtime( true ) + self::SEARCH_SECONDS;
+        $results  = [];
+        $partial  = false;
+        $skip     = [ 'node_modules', '.git', 'vendor', '.svn' ];
+
         try {
             $it = new RecursiveIteratorIterator(
                 new RecursiveCallbackFilterIterator(
-                    new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ),
+                    new RecursiveDirectoryIterator( $base, FilesystemIterator::SKIP_DOTS ),
                     function ( $c, $k, $it ) use ( $skip, $ext ) {
                         if ( $it->hasChildren() ) {
-                            return ! in_array( $c->getFilename(), $skip, true )
-                                && stripos( $c->getFilename(), 'lucmcp-backups' ) !== 0;
+                            return ! in_array( $c->getFilename(), $skip, true ) && stripos( $c->getFilename(), 'lucmcp-backups' ) !== 0;
                         }
-                        if ( ! $c->isFile() ) return false;
-                        if ( preg_match( '/\.\d{8}-\d{6}\.bak$/', $c->getFilename() ) ) return false;
-                        if ( self::is_secret( $c->getPathname() ) ) return false;
-                        if ( $ext && strtolower( $c->getExtension() ) !== strtolower( $ext ) ) return false;
-                        return $c->getSize() < 3 * 1024 * 1024;
+                        if ( ! $c->isFile() || $c->getSize() > 3 * 1024 * 1024 ) return false;
+                        if ( preg_match( '/\.bak$/', $c->getFilename() ) ) return false;
+                        if ( $ext && strtolower( $c->getExtension() ) !== $ext ) return false;
+                        return ! self::is_secret( $c->getPathname() );
                     }
                 ),
                 RecursiveIteratorIterator::LEAVES_ONLY
             );
-            foreach ( $it as $f ) $out[] = $f->getPathname();
-        } catch ( \Exception $e ) {}
+
+            foreach ( $it as $f ) {
+                if ( microtime( true ) > $deadline ) { $partial = true; break; }
+                if ( count( $results ) >= $max ) break;
+
+                $content = @file_get_contents( $f->getPathname() );
+                if ( $content === false || strpos( $content, "\0" ) !== false ) continue; // binary
+                if ( $pattern === null && stripos( $content, $query ) === false ) continue;
+
+                foreach ( explode( "\n", $content ) as $i => $line ) {
+                    $hit = $pattern ? @preg_match( $pattern, $line ) : ( stripos( $line, $query ) !== false );
+                    if ( $hit ) $results[ self::normalize( $f->getPathname() ) ][] = ( $i + 1 ) . ': ' . mb_substr( trim( $line ), 0, 300 );
+                }
+            }
+        } catch ( \Throwable $e ) {
+            $partial = true;
+        }
+        return [ $results, $partial ];
     }
 
-    // ── WP info ───────────────────────────────────────────────────────────────
+    // ── Site info ─────────────────────────────────────────────────────────────
+
+    /** Works in light mode: reads the "stylesheet" option. */
+    public static function active_theme_dir(): string {
+        if ( function_exists( 'get_stylesheet_directory' ) ) {
+            return self::normalize( get_stylesheet_directory() );
+        }
+        $slug = preg_replace( '/[^A-Za-z0-9._-]/', '', (string) get_option( 'stylesheet', '' ) );
+        $dir  = self::normalize( WP_CONTENT_DIR ) . '/themes/' . $slug;
+        return ( $slug !== '' && is_dir( $dir ) ) ? $dir : self::normalize( WP_CONTENT_DIR ) . '/themes';
+    }
 
     private static function wp_info(): array {
-        $theme   = wp_get_theme();
-        $plugins = get_option( 'active_plugins', [] );
-
+        $theme = wp_get_theme();
         return [
             'wp_version'     => get_bloginfo( 'version' ),
             'site_url'       => get_site_url(),
-            'abspath'        => ABSPATH,
             'php_version'    => PHP_VERSION,
             'active_theme'   => [
                 'name'      => $theme->get( 'Name' ),
-                'directory' => get_stylesheet_directory(),
-                'template'  => get_template_directory(),
+                'directory' => self::relative( get_stylesheet_directory() ),
+                'template'  => self::relative( get_template_directory() ),
             ],
-            'active_plugins' => $plugins,
+            'active_plugins' => get_option( 'active_plugins', [] ),
+            'shell'          => LucMCP_Shell::method() ?: 'none',
+            'grep'           => LucMCP_Shell::which( 'grep' ) !== '',
+            'write_enabled'  => (bool) get_option( 'lucmcp_allow_write', false ),
+            'git_enabled'    => (bool) get_option( 'lucmcp_allow_git', false ),
+            'backup_dir'     => strpos( self::backup_dir(), self::root() . '/' ) === 0 ? self::relative( self::backup_dir() ) : '(outside the web root)',
             'mcp_version'    => LUCMCP_VERSION,
         ];
     }
 
-    private static function active_theme(): string {
-        return get_stylesheet_directory();
-    }
-
-    // ── Helpers ───────────────────────────────────────────────────────────────
-
-    private static function human_size( int $bytes ): string {
+    public static function human_size( int $bytes ): string {
         if ( $bytes < 1024 ) return "$bytes B";
         if ( $bytes < 1048576 ) return round( $bytes / 1024, 1 ) . ' KB';
-        return round( $bytes / 1048576, 1 ) . ' MB';
+        if ( $bytes < 1073741824 ) return round( $bytes / 1048576, 1 ) . ' MB';
+        if ( $bytes < 1099511627776 ) return round( $bytes / 1073741824, 1 ) . ' GB';
+        return round( $bytes / 1099511627776, 1 ) . ' TB';
     }
 }
