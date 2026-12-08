@@ -1,56 +1,130 @@
 <?php
 if ( ! defined( 'ABSPATH' ) ) exit;
 
+/**
+ * Git operations against the site's repository.
+ *
+ * Security notes (v1.3.0):
+ * - Every user-supplied ref/remote name is validated (no leading "-", safe
+ *   characters only), so it can never be read by git as an option
+ *   (e.g. --upload-pack / --receive-pack command execution).
+ * - Paths are always passed after "--".
+ * - A GitHub PAT is never written to .git/config. It is passed per call
+ *   (pull/push) as an HTTP header via "git -c http.extraHeader=...".
+ */
 class LucMCP_Git {
 
-    private static function run( string $cmd, string $cwd = '' ): array {
-        if ( ! get_option( 'lucmcp_allow_git', false ) ) {
-            throw new \Exception( 'Git operations are disabled. Enable them in Tools → LucMCP → Settings.' );
-        }
+    // ── Guards ────────────────────────────────────────────────────────────────
 
-        if ( ! LucMCP_Admin::exec_available() ) {
+    private static function guard(): void {
+        if ( ! get_option( 'lucmcp_allow_git', false ) ) {
+            throw new \Exception( 'Git operations are disabled. Enable them in Tools → WP MCP Tunnel → Settings.' );
+        }
+        if ( ! LucMCP_Tools::can_exec() ) {
             throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider. File read/write tools still work normally.' );
         }
+    }
 
-        $cwd      = $cwd ?: realpath( ABSPATH );
-        $git      = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
-        $output   = [];
-        $code     = 0;
+    /** Validate a branch / remote name and return it shell-escaped. */
+    private static function ref( $value, string $label ): string {
+        $v = (string) $value;
+        if (
+            $v === '' ||
+            $v[0] === '-' ||
+            strpos( $v, '..' ) !== false ||
+            ! preg_match( '#^[A-Za-z0-9._/\-]+$#', $v )
+        ) {
+            throw new \Exception( "Invalid $label: '$v'. Use letters, digits, '.', '_', '-' and '/' only, not starting with '-'." );
+        }
+        return escapeshellarg( $v );
+    }
+
+    /** Validate a remote URL (https / ssh / scp-style) and return it shell-escaped. */
+    private static function url( $value ): string {
+        $v = trim( (string) $value );
+        if (
+            $v === '' ||
+            $v[0] === '-' ||
+            ! preg_match( '#^(https://|ssh://|git@)[^\s]+$#i', $v ) ||
+            preg_match( '#^https://[^/@]+@#i', $v )
+        ) {
+            throw new \Exception( 'Invalid remote URL. Use https://host/org/repo.git (without credentials), ssh:// or git@host:org/repo.git.' );
+        }
+        return escapeshellarg( $v );
+    }
+
+    /** Build "-c http.extraHeader=..." for a per-call PAT, or ''. */
+    private static function auth_config( array $args ): string {
+        $pat = (string) ( $args['pat'] ?? '' );
+        if ( $pat === '' ) return '';
+
+        $user   = (string) ( $args['username'] ?? 'x-access-token' );
+        $header = 'Authorization: Basic ' . base64_encode( $user . ':' . $pat );
+        return '-c ' . escapeshellarg( 'http.extraHeader=' . $header ) . ' ';
+    }
+
+    private static function git_bin(): string {
+        return escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) ?: 'git' );
+    }
+
+    /**
+     * Run "git <$cmd>" in $cwd. $pre goes between "git" and the sub-command
+     * (used for -c options). The command line is never logged.
+     */
+    private static function run( string $cmd, string $cwd = '', string $pre = '' ): array {
+        self::guard();
+
+        $cwd    = $cwd ?: LucMCP_Tools::root();
+        $git    = self::git_bin();
+        $output = [];
+        $code   = 0;
 
         $prev = getcwd();
         chdir( $cwd );
-        exec( "$git $cmd 2>&1", $output, $code );
+        exec( "$git $pre$cmd 2>&1", $output, $code );
         chdir( $prev );
 
         return [ 'output' => implode( "\n", $output ), 'code' => $code ];
     }
 
+    /** Optional repo path argument → absolute cwd inside the WP root. */
+    private static function cwd( array $args ): string {
+        $rel = (string) ( $args['path'] ?? '' );
+        $cwd = LucMCP_Tools::resolve( $rel );
+        if ( ! is_dir( $cwd ) ) throw new \Exception( "Directory not found: $rel" );
+        return $cwd;
+    }
+
     // ── Read-only ops ─────────────────────────────────────────────────────────
 
     public static function status( array $args ): string {
-        $r = self::run( 'status --short --branch' );
+        $r = self::run( 'status --short --branch', self::cwd( $args ) );
         return $r['output'] ?: '(clean)';
     }
 
     public static function diff( array $args ): string {
         $staged = ! empty( $args['staged'] ) ? '--cached ' : '';
-        $file   = isset( $args['file'] ) ? '-- ' . escapeshellarg( $args['file'] ) : '';
-        $r      = self::run( "diff {$staged}--stat --patch $file" );
+        $file   = '';
+        if ( ! empty( $args['file'] ) ) {
+            LucMCP_Tools::resolve( $args['file'] ); // must stay inside the root
+            $file = '-- ' . escapeshellarg( $args['file'] );
+        }
+        $r = self::run( "diff {$staged}--stat --patch $file" );
         return $r['output'] ?: '(no diff)';
     }
 
     public static function log( array $args ): string {
-        $n = max( 1, (int) ( $args['count'] ?? 10 ) );
-        $r = self::run( "log --oneline --decorate -$n" );
+        $n = min( 200, max( 1, (int) ( $args['count'] ?? 10 ) ) );
+        $r = self::run( "log --oneline --decorate -n $n" );
         return $r['output'] ?: '(no commits)';
     }
 
     // ── Pull ─────────────────────────────────────────────────────────────────
 
     public static function pull( array $args ): string {
-        $remote = escapeshellarg( $args['remote'] ?? 'origin' );
-        $branch = isset( $args['branch'] ) ? escapeshellarg( $args['branch'] ) : '';
-        $r      = self::run( "pull $remote $branch --ff-only" );
+        $remote = self::ref( $args['remote'] ?? 'origin', 'remote' );
+        $branch = isset( $args['branch'] ) ? self::ref( $args['branch'], 'branch' ) : '';
+        $r      = self::run( "pull --ff-only $remote $branch", '', self::auth_config( $args ) );
         if ( $r['code'] !== 0 ) {
             throw new \Exception( "Git pull failed: {$r['output']}" );
         }
@@ -61,14 +135,20 @@ class LucMCP_Git {
     // ── Commit ────────────────────────────────────────────────────────────────
 
     public static function commit( array $args ): string {
-        $msg   = escapeshellarg( $args['message'] ?? 'chore: update via LucMCP' );
-        $paths = $args['paths'] ?? [];
+        $msg   = escapeshellarg( (string) ( $args['message'] ?? 'chore: update via WP MCP Tunnel' ) );
+        $paths = array_values( array_filter( (array) ( $args['paths'] ?? [] ), 'strlen' ) );
 
         if ( $paths ) {
+            foreach ( $paths as $p ) {
+                LucMCP_Tools::resolve( $p ); // must stay inside the root
+            }
             $escaped = implode( ' ', array_map( 'escapeshellarg', $paths ) );
-            self::run( "add $escaped" );
+            $add     = self::run( "add -- $escaped" );
         } else {
-            self::run( 'add -A' );
+            $add = self::run( 'add -A' );
+        }
+        if ( $add['code'] !== 0 ) {
+            throw new \Exception( "Git add failed: {$add['output']}" );
         }
 
         $r = self::run( "commit -m $msg" );
@@ -80,16 +160,16 @@ class LucMCP_Git {
             throw new \Exception( "Git commit failed: {$r['output']}" );
         }
 
-        LucMCP_Auth::log( 'GIT_COMMIT', [ 'msg' => $args['message'] ] );
+        LucMCP_Auth::log( 'GIT_COMMIT', [ 'msg' => $args['message'] ?? '' ] );
         return $r['output'];
     }
 
     // ── Push ─────────────────────────────────────────────────────────────────
 
     public static function push( array $args ): string {
-        $remote = escapeshellarg( $args['remote'] ?? 'origin' );
-        $branch = isset( $args['branch'] ) ? escapeshellarg( $args['branch'] ) : '';
-        $r      = self::run( "push $remote $branch" );
+        $remote = self::ref( $args['remote'] ?? 'origin', 'remote' );
+        $branch = isset( $args['branch'] ) ? self::ref( $args['branch'], 'branch' ) : '';
+        $r      = self::run( "push $remote $branch", '', self::auth_config( $args ) );
         if ( $r['code'] !== 0 ) throw new \Exception( "Git push failed: {$r['output']}" );
         LucMCP_Auth::log( 'GIT_PUSH', [] );
         return $r['output'];
@@ -98,9 +178,9 @@ class LucMCP_Git {
     // ── Branch ───────────────────────────────────────────────────────────────
 
     public static function branch( array $args ): string {
-        $name   = escapeshellarg( $args['name'] );
+        $name   = self::ref( $args['name'] ?? '', 'branch' );
         $create = ! empty( $args['create'] );
-        $r      = self::run( $create ? "checkout -b $name" : "checkout $name" );
+        $r      = self::run( $create ? "checkout -b $name" : "checkout $name --" );
         if ( $r['code'] !== 0 ) throw new \Exception( "Git branch failed: {$r['output']}" );
         return $r['output'];
     }
@@ -108,114 +188,51 @@ class LucMCP_Git {
     // ── Init ─────────────────────────────────────────────────────────────────
 
     public static function init( array $args ): string {
-        if ( ! get_option( 'lucmcp_allow_git', false ) ) {
-            throw new \Exception( 'Git operations are disabled. Enable them in Tools → LucMCP → Settings.' );
-        }
-        if ( ! LucMCP_Admin::exec_available() ) {
-            throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider.' );
-        }
+        $cwd    = self::cwd( $args );
+        $branch = self::ref( $args['branch'] ?? 'main', 'branch' );
 
-        $rel    = $args['path'] ?? '';
-        $cwd    = $rel ? LucMCP_Tools::resolve( $rel ) : realpath( ABSPATH );
-        $branch = escapeshellarg( $args['branch'] ?? 'main' );
-
-        if ( ! is_dir( $cwd ) ) throw new \Exception( "Directory not found: $rel" );
-
-        // git init with default branch
-        $git  = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
-        $out  = [];
-        $code = 0;
-
-        $prev = getcwd();
-        chdir( $cwd );
-        exec( "$git init -b $branch 2>&1", $out, $code );
-
-        if ( $code !== 0 ) {
+        $r = self::run( "init -b $branch", $cwd );
+        if ( $r['code'] !== 0 ) {
             // Older git — try without -b
-            $out  = [];
-            exec( "$git init 2>&1", $out, $code );
+            $r = self::run( 'init', $cwd );
         }
-
-        $result = implode( "\n", $out );
+        $result = $r['output'];
 
         if ( ! empty( $args['remote_url'] ) ) {
-            $url = escapeshellarg( $args['remote_url'] );
-            // Add or update origin
-            $check = [];
-            exec( "$git remote 2>&1", $check );
-            if ( in_array( 'origin', $check, true ) ) {
-                exec( "$git remote set-url origin $url 2>&1", $tmp );
-            } else {
-                exec( "$git remote add origin $url 2>&1", $tmp );
-            }
-            $result .= "\nRemote origin set to: {$args['remote_url']}";
+            $result .= "\n" . self::set_origin( self::url( $args['remote_url'] ), $cwd );
         }
 
-        chdir( $prev );
-
-        LucMCP_Auth::log( 'GIT_INIT', [ 'path' => $rel ?: 'ABSPATH' ] );
+        LucMCP_Auth::log( 'GIT_INIT', [ 'path' => LucMCP_Tools::relative( $cwd ) ?: 'root' ] );
         return $result;
     }
 
-    // ── Remote setup with PAT ─────────────────────────────────────────────────
+    // ── Remote setup ─────────────────────────────────────────────────────────
 
+    /**
+     * Set origin to a clean URL. Also removes a PAT embedded by v1.2.0 or older.
+     * Pass the PAT per call to wpmcp_git_pull / wpmcp_git_push instead.
+     */
     public static function remote_setup( array $args ): string {
-        if ( ! get_option( 'lucmcp_allow_git', false ) ) {
-            throw new \Exception( 'Git operations are disabled. Enable them in Tools → LucMCP → Settings.' );
-        }
-        if ( ! LucMCP_Admin::exec_available() ) {
-            throw new \Exception( 'Git tools are unavailable: shell exec() is disabled by the hosting provider.' );
-        }
+        $repo_url = (string) ( $args['repo_url'] ?? '' );
+        $result   = self::set_origin( self::url( $repo_url ), LucMCP_Tools::root() );
 
-        $repo_url = $args['repo_url'] ?? '';
-        $pat      = $args['pat']      ?? '';
-        $username = $args['username'] ?? '';
-
-        if ( ! $repo_url || ! $pat || ! $username ) {
-            throw new \Exception( 'repo_url, pat, and username are all required.' );
+        update_option( 'lucmcp_github_repo', $repo_url, false );
+        if ( ! empty( $args['username'] ) ) {
+            update_option( 'lucmcp_github_user', sanitize_text_field( $args['username'] ), false );
         }
 
-        // Build authenticated URL: https://username:PAT@github.com/org/repo.git
-        $parsed = parse_url( $repo_url );
-        if ( ! $parsed || empty( $parsed['host'] ) ) {
-            throw new \Exception( "Invalid repo URL: $repo_url" );
+        LucMCP_Auth::log( 'GIT_REMOTE_SETUP', [ 'repo' => $repo_url ] );
+        return $result . "\nNo credentials are stored on the server. Pass `pat` (and optionally `username`) to wpmcp_git_pull / wpmcp_git_push.";
+    }
+
+    private static function set_origin( string $escaped_url, string $cwd ): string {
+        $remotes = self::run( 'remote', $cwd );
+        $has     = in_array( 'origin', array_map( 'trim', explode( "\n", $remotes['output'] ) ), true );
+
+        $r = self::run( ( $has ? 'remote set-url origin ' : 'remote add origin ' ) . $escaped_url, $cwd );
+        if ( $r['code'] !== 0 ) {
+            throw new \Exception( "Remote setup failed: {$r['output']}" );
         }
-
-        $auth_url = $parsed['scheme'] . '://'
-            . rawurlencode( $username ) . ':' . rawurlencode( $pat )
-            . '@' . $parsed['host'] . ( $parsed['path'] ?? '' );
-
-        $git  = escapeshellcmd( get_option( 'lucmcp_git_path', 'git' ) );
-        $cwd  = realpath( ABSPATH );
-        $out  = [];
-        $code = 0;
-
-        $prev = getcwd();
-        chdir( $cwd );
-
-        // Add or update origin
-        $remotes = [];
-        exec( "$git remote 2>&1", $remotes );
-
-        if ( in_array( 'origin', $remotes, true ) ) {
-            exec( "$git remote set-url origin " . escapeshellarg( $auth_url ) . ' 2>&1', $out, $code );
-            $action = 'updated';
-        } else {
-            exec( "$git remote add origin " . escapeshellarg( $auth_url ) . ' 2>&1', $out, $code );
-            $action = 'added';
-        }
-
-        chdir( $prev );
-
-        if ( $code !== 0 ) {
-            throw new \Exception( "Remote setup failed: " . implode( ' ', $out ) );
-        }
-
-        // Store repo URL (without PAT) in WP options for display in admin
-        update_option( 'lucmcp_github_repo', $repo_url );
-        update_option( 'lucmcp_github_user', $username );
-
-        LucMCP_Auth::log( 'GIT_REMOTE_SETUP', [ 'repo' => $repo_url, 'action' => $action ] );
-        return "Remote origin $action successfully.\nRepo: $repo_url\nNote: PAT is stored only in the server git config.";
+        return 'Remote origin ' . ( $has ? 'updated' : 'added' ) . '.';
     }
 }

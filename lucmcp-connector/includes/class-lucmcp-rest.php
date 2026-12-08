@@ -5,7 +5,10 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  * Registers /wp-json/wpmcp/v1/* endpoints.
  *
  * Claude Code registers the server with:
- *   claude mcp add-json wpmcp '{"type":"http","url":"https://SITE/wp-json/wpmcp/v1/","headers":{"X-WPMCPTunnel-Token":"TOKEN"}}'
+ *   claude mcp add-json wpmcp '{"type":"http","url":"https://SITE/wp-json/wpmcp/v1/mcp","headers":{"X-WPMCPTunnel-Token":"TOKEN"}}'
+ *
+ * v1.3.0: the MCP endpoint moved from "/" to "/mcp". WordPress strips the
+ * trailing slash from REST routes, so "wpmcp/v1/" was never reachable.
  */
 class LucMCP_REST {
 
@@ -14,7 +17,7 @@ class LucMCP_REST {
     public static function register_routes(): void {
 
         // Main MCP endpoint (GET + POST)
-        register_rest_route( self::NS, '/', [
+        register_rest_route( self::NS, '/mcp', [
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [ __CLASS__, 'handle_get' ],
@@ -53,12 +56,11 @@ class LucMCP_REST {
 
     // ── GET handler ───────────────────────────────────────────────────────────
 
+    // No server-initiated SSE stream: MCP clients treat 405 as "not supported".
     public static function handle_get( WP_REST_Request $req ): WP_REST_Response {
-        return self::ok( [
-            'protocolVersion' => '2024-11-05',
-            'capabilities'    => [ 'tools' => new stdClass() ],
-            'serverInfo'      => [ 'name' => 'wpmcp', 'version' => LUCMCP_VERSION ],
-        ] );
+        $res = new WP_REST_Response( [ 'error' => 'SSE stream not supported. Use POST.' ], 405 );
+        $res->header( 'Allow', 'POST' );
+        return $res;
     }
 
     // ── POST handler ──────────────────────────────────────────────────────────
@@ -89,6 +91,7 @@ class LucMCP_REST {
         if ( $method === 'tools/call' ) {
             $name = $body['params']['name']      ?? '';
             $args = $body['params']['arguments'] ?? [];
+            if ( ! is_array( $args ) ) $args = [];
 
             self::touch_last_seen();
             LucMCP_Auth::log( 'TOOL_CALL', [ 'tool' => $name ] );
@@ -104,7 +107,7 @@ class LucMCP_REST {
                     ] ],
                     'isError' => false,
                 ], $id );
-            } catch ( \Exception $e ) {
+            } catch ( \Throwable $e ) {
                 LucMCP_Auth::log( 'TOOL_ERROR', [ 'tool' => $name, 'msg' => $e->getMessage() ] );
                 return self::ok( [
                     'content' => [ [ 'type' => 'text', 'text' => 'Error: ' . $e->getMessage() ] ],
@@ -114,9 +117,10 @@ class LucMCP_REST {
         }
 
         // notifications/initialized — Claude Code sends this after handshake
-        if ( $method === 'notifications/initialized' ) {
+        // Notifications (no "id") get 202 Accepted with no body, per MCP HTTP transport.
+        if ( strpos( $method, 'notifications/' ) === 0 ) {
             self::touch_last_seen();
-            return new WP_REST_Response( null, 204 );
+            return new WP_REST_Response( null, 202 );
         }
 
         return self::err( "Unknown method: $method", $id );

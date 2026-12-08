@@ -35,7 +35,7 @@ class LucMCP_Admin {
         }
 
         $token       = get_option( 'lucmcp_token', '(not set)' );
-        $endpoint    = get_rest_url( null, 'wpmcp/v1' );
+        $endpoint    = get_rest_url( null, 'wpmcp/v1/mcp' );
         $allow_write = get_option( 'lucmcp_allow_write', false );
         $allow_git   = get_option( 'lucmcp_allow_git', false );
         $allowed_ips = get_option( 'lucmcp_allowed_ips', '' );

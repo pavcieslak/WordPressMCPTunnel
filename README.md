@@ -17,7 +17,7 @@ flowchart LR
 
     subgraph D[WordPress Instance]
         E[mcp-stdio.php]
-        F[REST endpoint /wp-json/wpmcp/v1/]
+        F[REST endpoint /wp-json/wpmcp/v1/mcp]
         G[WordPress files, DB, Git repo]
         E --> G
         F --> G
@@ -27,7 +27,7 @@ flowchart LR
 Two transports are supported:
 
 - **SSH stdio (default, recommended)** — Claude Code spawns `ssh` as a subprocess and speaks MCP over stdin/stdout to `mcp-stdio.php` on the server. No inbound port is opened on the WordPress host; the connection is entirely outbound from the client machine. Bypasses CDN/WAF interference with POST requests.
-- **HTTP/REST (fallback)** — the plugin registers `/wp-json/wpmcp/v1/*`. Every request must include a valid `X-WPMCPTunnel-Token` header. Some hosting CDNs mangle REST POST bodies from external IPs; use SSH stdio if this happens.
+- **HTTP/REST (fallback)** — the plugin registers `/wp-json/wpmcp/v1/mcp`. Every request must include a valid `X-WPMCPTunnel-Token` header. Some hosting CDNs mangle REST POST bodies from external IPs; use SSH stdio if this happens.
 
 ## Prerequisites & Dependencies
 
@@ -99,7 +99,7 @@ claude mcp list
 ```bash
 claude mcp add-json wpmcp '{
   "type": "http",
-  "url": "https://yoursite.com/wp-json/wpmcp/v1",
+  "url": "https://yoursite.com/wp-json/wpmcp/v1/mcp",
   "headers": { "X-WPMCPTunnel-Token": "YOUR_TOKEN" }
 }'
 ```
@@ -109,7 +109,7 @@ claude mcp add-json wpmcp '{
 | Tool | Description |
 |---|---|
 | `wpmcp_read_file` | Read a file, optional line range |
-| `wpmcp_write_file` | Write/create a file (auto-backup as `.bak`) |
+| `wpmcp_write_file` | Write/create a file (timestamped backup stored outside the public web root) |
 | `wpmcp_patch_file` | Replace a block of text in a file |
 | `wpmcp_list_dir` | List a directory |
 | `wpmcp_search_files` | Search text/regex across files |
@@ -135,6 +135,21 @@ claude mcp add-json wpmcp '{
 - Keep file writes disabled until needed, and disable again when not actively in use.
 - Rotate the HTTP token if it is ever exposed (e.g. committed to a repo, logged, or shared).
 - Prefer the SSH transport over HTTP where the host's network path allows it — it requires no inbound listener and no bearer token to protect.
+
+## Changelog
+
+### 1.3.0
+- **Fix:** HTTP transport works again. The MCP endpoint moved to `/wp-json/wpmcp/v1/mcp` (WordPress strips the trailing slash, so `/wpmcp/v1/` was unreachable). Update the URL in your Claude Code config.
+- **Security:** path checks normalise `..` before the root check, also for files that do not exist yet, and resolve symlinks. Sibling folders such as `public_html_old` are no longer treated as inside the root.
+- **Security:** protected-path checks run on the resolved path, so `./wp-config.php` or `wp-includes/../wp-config.php` no longer bypass them. Matching is case-insensitive.
+- **Security:** files that may hold secrets (`wp-config*`, `.env*`, `.htpasswd`, `.user.ini`, `php.ini`, `.git/`) can no longer be read or searched.
+- **Security:** backups are written one level above the web root (`../lucmcp-backups/`), or to a random, access-denied folder in `wp-content` when that is not writable. They were previously saved next to the original file and readable over HTTP.
+- **Security:** Git branch and remote names are validated, so they cannot be read as options (`--upload-pack`, `--receive-pack`). Paths are passed after `--` and must stay inside the root.
+- **Security:** a GitHub PAT is no longer written into `.git/config`. Pass `pat` per call to `wpmcp_git_pull` / `wpmcp_git_push`. Running `wpmcp_git_remote_setup` removes a PAT stored by older versions.
+- **Reliability:** PHP errors (not only exceptions) are caught in both transports. PHP syntax checks fall back to an in-process parser when `exec()` is disabled.
+- HTTP: notifications return `202 Accepted`. `GET` returns `405` (no SSE stream).
+
+> Upgrading from 1.2.0 or older: remove leftover `*.bak` files next to edited files on the server; they are publicly readable.
 
 ## License
 

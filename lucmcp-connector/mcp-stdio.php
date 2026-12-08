@@ -15,7 +15,7 @@ error_reporting( 0 );
 
 define( 'LUCMCP_PLUGIN_DIR', __DIR__ . '/' );
 define( 'LUCMCP_WP_ROOT', dirname( dirname( dirname( dirname( __FILE__ ) ) ) ) );
-define( 'LUCMCP_VERSION', '1.2.0' );
+define( 'LUCMCP_VERSION', '1.3.0' );
 
 // Define ABSPATH so class files (which check for it) can be included
 if ( ! defined( 'ABSPATH' ) ) {
@@ -62,21 +62,22 @@ while ( ! feof( STDIN ) ) {
             break;
 
         case 'tools/call':
-            // Load WordPress now (only on first tool call)
-            ensure_wp( $wp_loaded );
-
             $name = $msg['params']['name']      ?? '';
             $args = $msg['params']['arguments'] ?? [];
-
-            if ( function_exists( 'update_option' ) ) {
-                update_option( 'lucmcp_last_seen', time(), false );
-            }
-
-            if ( class_exists( 'LucMCP_Auth' ) ) {
-                LucMCP_Auth::log( 'TOOL_CALL', [ 'tool' => $name, 'via' => 'ssh' ] );
-            }
+            if ( ! is_array( $args ) ) $args = [];
 
             try {
+                // Load WordPress now (only on first tool call)
+                ensure_wp( $wp_loaded );
+
+                if ( function_exists( 'update_option' ) ) {
+                    update_option( 'lucmcp_last_seen', time(), false );
+                }
+
+                if ( class_exists( 'LucMCP_Auth' ) ) {
+                    LucMCP_Auth::log( 'TOOL_CALL', [ 'tool' => $name, 'via' => 'ssh' ] );
+                }
+
                 $result = LucMCP_Tools::dispatch( $name, $args );
                 mcp_write( $id, [
                     'content' => [ [
@@ -87,8 +88,10 @@ while ( ! feof( STDIN ) ) {
                     ] ],
                     'isError' => false,
                 ] );
-            } catch ( \Exception $e ) {
-                if ( class_exists( 'LucMCP_Auth' ) ) {
+            } catch ( \Throwable $e ) {
+                // \Throwable also catches PHP Errors (TypeError, undefined function…),
+                // so one bad call can no longer kill the whole SSH session.
+                if ( class_exists( 'LucMCP_Auth' ) && function_exists( 'update_option' ) ) {
                     LucMCP_Auth::log( 'TOOL_ERROR', [ 'tool' => $name, 'msg' => $e->getMessage(), 'via' => 'ssh' ] );
                 }
                 mcp_write( $id, [

@@ -61,7 +61,7 @@ claude mcp add-json lucwp '{
 | Tool | What it does |
 |------|-------------|
 | `lucwp_read_file` | Read file contents (with optional line range) |
-| `lucwp_write_file` | Write/create a file (auto-backup as `.bak`) |
+| `lucwp_write_file` | Write/create a file (backup stored outside the public web root) |
 | `lucwp_patch_file` | Replace a block of text in a file |
 | `lucwp_list_dir` | List directory contents |
 | `lucwp_search_files` | Search text or regex across any file type |
